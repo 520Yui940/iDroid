@@ -1,0 +1,432 @@
+From 9fa9baaf699a21e6f69d4c3e008b1e3c596dcfad Mon Sep 17 00:00:00 2001
+From: MT6993 Adaptation <mt6993@local>
+Date: Sun, 13 Dec 2026 15:14:35 +0800
+Subject: [PATCH] runtime,translator: unlock dynamic rendering via
+ VK_EXT_shader_tile_image without feedback loop
+
+On tiled GPUs that expose VK_EXT_shader_tile_image with both
+shaderTileImageCoherentReadAccelerated and
+shaderTileImageReadFromHelperInvocation (e.g. ARM Mali-G1-Ultra MC12
+r0p1 on MT6993) but lack VK_EXT_attachment_feedback_loop_layout,
+enable tile_image_color_read and use VK_KHR_dynamic_rendering instead
+of legacy VkRenderPass objects with GENERAL layout and set-3 input
+attachments.
+
+Also update extended_unorm_color and link/graphics so shader-emulated
+two-plane RGB10A8_2P_XR10 blends lower and link cleanly over
+OpColorAttachmentReadEXT when tile_image_attachments is active.
+
+Upstream-Status: Pending
+Signed-off-by: MT6993 Adaptation <mt6993@local>
+---
+ crates/metal2vulkan-runtime/src/device.rs     | 14 +++-
+ crates/metal2vulkan-runtime/src/floor.rs      |  8 ++-
+ crates/metal2vulkan-runtime/src/pass.rs       | 10 +--
+ crates/metal2vulkan-runtime/src/render.rs     |  6 +-
+ .../src/render_encoder.rs                     |  4 +-
+ .../metal2vulkan-runtime/src/tests/floor.rs   | 13 +++-
+ crates/metal2vulkan-runtime/src/texture.rs    | 41 +++++------
+ .../lower/stage_io/extended_unorm_color.rs    |  9 ++-
+ .../src/pipeline/link/graphics.rs             | 40 ++++++++---
+ .../tests/engine_extended_range/targets.rs    | 68 +++++++++++++++++++
+ 10 files changed, 165 insertions(+), 48 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 283413e..ae27e9f 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -849,9 +849,10 @@ impl Device {
+         // whether the device's limits hold set 2, the second-plane array.
+         let buffers = translator.profile().binds_kernel_buffers();
+         let planes = translator.profile().second_planes();
+-        // A device without the attachment feedback loop reads a colour attachment at the
+-        // fragment's own pixel through its input attachment, set 3 (`crate::render_pass`).
+-        let inputs = !capabilities.feedback_loop;
++        // A device that renders through core render pass objects (`!feedback_loop` and
++        // `!tile_image_color_read`) reads a colour attachment at the fragment's own pixel through
++        // its input attachment, set 3 (`crate::render_pass`).
++        let inputs = !capabilities.feedback_loop && !capabilities.tile_image_color_read;
+         // SAFETY: the device was made from `raw` with `capabilities.features`, the family is its
+         // queues' family, its push limit holds the window, and its limits the second-plane array
+         // where `planes`.
+@@ -1962,6 +1963,13 @@ pub(crate) struct EncoderLimits {
+ }
+ 
+ impl Core {
++    /// Whether passes render through `VK_KHR_dynamic_rendering` (either with the attachment
++    /// feedback loop or with coherent `VK_EXT_shader_tile_image` reads) rather than core
++    /// `VkRenderPass` objects with set-3 input attachments (`crate::render_pass`).
++    pub(crate) fn dynamic_rendering(&self) -> bool {
++        self.feedback_loop || self.tile_image_color_read
++    }
++
+     /// The layout of a pipeline that reads set 3 where `inputs` ([`Core::inputs_layout`], which a
+     /// pipeline that reads it is made only beside: `crate::pipeline::reads_input_attachments`),
+     /// else of one that reads set 2 where `planes` ([`Core::planes_layout`], likewise:
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+index d79f34a..c48f644 100644
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -1297,7 +1297,10 @@ pub struct Capabilities {
+     /// [`feedback_loop`](Self::feedback_loop) does not hold, whose feedback layout orders the same.
+     pub raster_order: bool,
+     /// `VK_EXT_shader_tile_image` with `shaderTileImageColorReadAccess` and
+-    /// `shaderTileImageCoherentReadAccelerated` on a dynamic-rendering (`feedback_loop`) device.
++    /// `shaderTileImageCoherentReadAccelerated`, either on a `feedback_loop` device or on a tiled
++    /// device where `shaderTileImageReadFromHelperInvocation` holds (allowing dynamic rendering
++    /// with in-place coherent tile reads without `VK_EXT_attachment_feedback_loop_layout`, e.g.
++    /// ARM Mali-G1-Ultra).
+     pub tile_image_color_read: bool,
+     /// The features device creation enables: every one the floor requires, each of the optional,
+     /// step-rate, min-LOD, fill-mode, alpha-to-one, quad-control, pixel-interlock, linear-attachment
+@@ -1727,7 +1730,8 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+             *(feature.field)(&mut features) = vk::TRUE;
+         }
+     }
+-    let tile_image_color_read = feedback_loop
++    let tile_image_color_read = (feedback_loop
++        || device.tile_image.shader_tile_image_read_from_helper_invocation == vk::TRUE)
+         && TILE_IMAGE_EXTENSIONS.iter().all(|&name| listed(name))
+         && (TILE_IMAGE.iter()).all(|feature| *(feature.field)(&mut reported) == vk::TRUE)
+         && device.tile_image.shader_tile_image_coherent_read_accelerated == vk::TRUE;
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index bad60d2..16a3ca3 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -1432,11 +1432,11 @@ impl Pass {
+             pass.samples,
+             pass.depth.is_some(),
+         )?;
+-        // Without the loop, a colour attachment below the bound whose view takes the input
+-        // attachment usage renders in the general layout, the one a colour and input attachment
+-        // of one subpass takes, as its subpass's own input attachment in a pass of the own inputs
+-        // form, and the same in one of the no inputs form (`crate::render_pass`).
+-        if !core.feedback_loop {
++        // Without dynamic rendering, a colour attachment below the bound whose view takes the
++        // input attachment usage renders in the general layout, the one a colour and input
++        // attachment of one subpass takes, as its subpass's own input attachment in a pass of the
++        // own inputs form, and the same in one of the no inputs form (`crate::render_pass`).
++        if !core.dynamic_rendering() {
+             let bound = metal2vulkan::pipeline::IN_PLACE_COLORS as usize;
+             for t in pass.colors.iter_mut().take(bound).flatten() {
+                 if crate::render_pass::own_input(t) {
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index b082a77..f7336aa 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -1981,7 +1981,7 @@ fn lowered_content(
+     let entries = &core.entries;
+     let mut variant = VariantKey::new();
+     variant.depth_range_fold = fold;
+-    variant.input_attachments = inputs && !core.feedback_loop;
++    variant.input_attachments = inputs && !core.dynamic_rendering();
+     variant.tile_image_attachments = core.tile_image_color_read;
+     let mut keys = translating(core, || {
+         (core.translator).render_variant_key(descriptor, &variant, budget, entries)
+@@ -2156,7 +2156,7 @@ impl RenderCompiled {
+         let translator = &core.translator;
+         let pipeline = translating(core, || translator.compile_render_pipeline(lowered, budget))
+             .map_err(Error::translation)?;
+-        let bare = match !core.feedback_loop && reads_input_attachments(&pipeline.layout.sets) {
++        let bare = match !core.dynamic_rendering() && reads_input_attachments(&pipeline.layout.sets) {
+             true => match bare() {
+                 Ok(bare) => {
+                     let compiled =
+@@ -2349,7 +2349,7 @@ impl RenderCompiled {
+             ..Fixed::of(pipeline)
+         };
+         let made = (|| {
+-            if core.feedback_loop {
++            if core.dynamic_rendering() {
+                 return Ok((None, None));
+             }
+             let passes = &core.render_passes;
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index e7ec603..d4f7624 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -1148,8 +1148,8 @@ fn begin(
+         .iter()
+         .flatten()
+         .any(|t| t.ycbcr.as_ref().is_some_and(|y| y.load));
+-    // Without the loop, the pass renders through render pass objects (`crate::render_pass`).
+-    if !core.feedback_loop {
++    // Without dynamic rendering, the pass renders through render pass objects (`crate::render_pass`).
++    if !core.dynamic_rendering() {
+         pass.objects = Some(crate::render_pass::begun(core, &pass)?);
+     }
+     // Pre-allocate all YCbCr helper parameter blocks before any state marks or layout moves so a
+diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
+index aab6ed2..434dbbd 100644
+--- a/crates/metal2vulkan-runtime/src/tests/floor.rs
++++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
+@@ -2880,7 +2880,7 @@ fn a_mali_g715_shaped_device_is_above_the_floor() {
+ }
+ 
+ #[test]
+-fn shader_tile_image_color_read_requires_feedback_loop_and_coherent_acceleration() {
++fn shader_tile_image_color_read_requires_feedback_loop_or_helper_read_and_coherent_acceleration() {
+     let mut device = at_the_floor();
+     device
+         .extensions
+@@ -2903,8 +2903,19 @@ fn shader_tile_image_color_read_requires_feedback_loop_and_coherent_acceleration
+     assert!(!unaccel.tile_image_color_read);
+     assert!(!unaccel.extensions.contains(&ash::ext::shader_tile_image::NAME));
+ 
++    // Without feedback_loop AND without helper-invocation reads (PowerVR-shaped), stay off.
+     device.tile_image.shader_tile_image_coherent_read_accelerated = vk::TRUE;
+     device.features.feedback_loop.attachment_feedback_loop_layout = vk::FALSE;
++    device.tile_image.shader_tile_image_read_from_helper_invocation = vk::FALSE;
+     let no_loop = decide(&device).unwrap_or_else(|below| panic!("{below}"));
+     assert!(!no_loop.tile_image_color_read);
++    assert!(!no_loop.extensions.contains(&ash::ext::shader_tile_image::NAME));
++
++    // Mali-G1-Ultra-shaped: no feedback_loop, but coherent_read_accelerated AND
++    // read_from_helper_invocation both hold -> enables tile_image_color_read (dynamic rendering).
++    device.tile_image.shader_tile_image_read_from_helper_invocation = vk::TRUE;
++    let mali_g1 = decide(&device).unwrap_or_else(|below| panic!("{below}"));
++    assert!(!mali_g1.feedback_loop);
++    assert!(mali_g1.tile_image_color_read);
++    assert!(mali_g1.extensions.contains(&ash::ext::shader_tile_image::NAME));
+ }
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 012f66f..1cad6f3 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -2029,10 +2029,10 @@ impl Device {
+             unsafe { made.destroy(core) };
+         }
+         let (sampled, storage) = views?;
+-        // Without the loop, a colour render target whose swapchain gives its images the input
+-        // attachment usage is its own input in a render pass object's subpass, at home in the
+-        // general layout, the one such a pass renders it in (`crate::render_pass`).
+-        let inputs = !core.feedback_loop
++        // Without dynamic rendering, a colour render target whose swapchain gives its images the
++        // input attachment usage is its own input in a render pass object's subpass, at home in
++        // the general layout, the one such a pass renders it in (`crate::render_pass`).
++        let inputs = !core.dynamic_rendering()
+             && plan.aspects == vk::ImageAspectFlags::COLOR
+             && (swapchain.image_usage).contains(
+                 vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::INPUT_ATTACHMENT,
+@@ -3303,13 +3303,14 @@ fn check_over(
+         plan.linear_loop = true;
+         plan.linear_loop = fits(linear_extent(core, shape, plan, laid.handle()));
+     }
+-    // In place, on a device without the loop, its linear image takes the input attachment usage
+-    // where it renders a colour format, its tiling's features hold the colour attachment and the
+-    // query makes the image with it, so a render pass object's subpass takes it as its own input
+-    // attachment (`Plan::linear_inputs`); else a pass that attaches it takes the no inputs form.
++    // In place, on a device without dynamic rendering, its linear image takes the input attachment
++    // usage where it renders a colour format, its tiling's features hold the colour attachment and
++    // the query makes the image with it, so a render pass object's subpass takes it as its own
++    // input attachment (`Plan::linear_inputs`); else a pass that attaches it takes the no inputs
++    // form.
+     let renders = plan.aspects == vk::ImageAspectFlags::COLOR
+         && plan.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT);
+-    if !spilled && extent && features && !core.feedback_loop && renders && attached {
++    if !spilled && extent && features && !core.dynamic_rendering() && renders && attached {
+         plan.linear_inputs = true;
+         plan.linear_inputs = fits(linear_extent(core, shape, plan, laid.handle()));
+     }
+@@ -3934,14 +3935,14 @@ fn planned(
+             properties = core.image_format_properties(&info.usage(image_usage));
+         }
+     }
+-    // Without the loop, a pass whose colours are each their own input renders through a render
+-    // pass object whose one subpass takes each as its input attachment too (`crate::render_pass`,
+-    // the own inputs form): a colour render target's image takes the input attachment usage where
+-    // its query makes the image with it, at home in the general layout, the one such a pass
+-    // renders it in, in place of the attachment layout. Else a pass that attaches it takes the no
+-    // inputs form.
++    // Without dynamic rendering, a pass whose colours are each their own input renders through a
++    // render pass object whose one subpass takes each as its input attachment too
++    // (`crate::render_pass`, the own inputs form): a colour render target's image takes the input
++    // attachment usage where its query makes the image with it, at home in the general layout, the
++    // one such a pass renders it in, in place of the attachment layout. Else a pass that attaches
++    // it takes the no inputs form.
+     let input = vk::ImageUsageFlags::INPUT_ATTACHMENT;
+-    let inputs = !core.feedback_loop
++    let inputs = !core.dynamic_rendering()
+         && properties.is_some()
+         && plan.aspects == vk::ImageAspectFlags::COLOR
+         && image_usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+@@ -3980,10 +3981,10 @@ fn planned(
+             plan.plane_loop = fits(&core.image_format_properties(&info));
+         }
+     }
+-    // Without the loop, the second plane of a colour render target takes the input attachment
+-    // usage where the device's image format query makes it so at the texture's extent
++    // Without dynamic rendering, the second plane of a colour render target takes the input
++    // attachment usage where the device's image format query makes it so at the texture's extent
+     // (`Plan::plane_inputs`), so an own-inputs render pass can read it in place via `subpassLoad`.
+-    if !core.feedback_loop && plan.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT) {
++    if !core.dynamic_rendering() && plan.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT) {
+         plan.plane_inputs = true;
+         if let Some(second) = plan.second_of(d) {
+             let info = vk::PhysicalDeviceImageFormatInfo2::default()
+@@ -9483,7 +9484,7 @@ impl Device {
+             format: plan.format,
+             usage: plan.linear_usage(),
+             looped: plan.reads_attachments() && self.core().feedback_loop,
+-            inputs: !self.core().feedback_loop
++            inputs: !self.core().dynamic_rendering()
+                 && plan.aspects == vk::ImageAspectFlags::COLOR
+                 && plan.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT),
+             view_formats: plan.view_formats.clone(),
+diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+index b6ed3e4..414916b 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+@@ -145,8 +145,13 @@ fn plan_shader_blend(
+     if e.plane.is_some() && cx.inputs.multisampled {
+         return Err(Unsupported::format_use(FormatCause::TwoPlaneSamples).into());
+     }
+-    let ordered = VkFeature::RasterizationOrderColorAttachmentAccess;
+-    if !cx.profile.fields().enabled.features.contains(&ordered) {
++    let features = &cx.profile.fields().enabled.features;
++    let ordered = if cx.inputs.tile_image_attachments {
++        features.contains(&VkFeature::ShaderTileImageColorReadAccess)
++    } else {
++        features.contains(&VkFeature::RasterizationOrderColorAttachmentAccess)
++    };
++    if !ordered {
+         return Err(refused_blend(e));
+     }
+     if cx.inputs.arrayed_fetches.contains(&color)
+diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+index 5df1940..548dac2 100644
+--- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
++++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+@@ -420,15 +420,7 @@ pub fn graphics_state(
+                             && color_writes::extended_unorm_blended(a)
+                             && fs.is_some_and(|f| {
+                                 let b = crate::pipeline::lower_inputs::ExtendedUnormBlend::of(a);
+-                                if !crate::pipeline::extended_blend::shader_blend_supported(
+-                                    a.pixel_format,
+-                                    &b,
+-                                ) || !p.fields().enabled.features.contains(
+-                                    &crate::device::requirements::VkFeature::RasterizationOrderColorAttachmentAccess,
+-                                ) {
+-                                    return false;
+-                                }
+-                                let has_input = |slot: u32| {
++                                let has_subpass_input = |slot: u32| {
+                                     f.descriptors.iter().any(|desc| {
+                                         desc.slot.kind
+                                             == crate::pipeline::sym::ResourceKind::InputAttachment(
+@@ -436,7 +428,35 @@ pub fn graphics_state(
+                                             )
+                                     })
+                                 };
+-                                if !f.in_place_colors.contains(&color) || !has_input(color) {
++                                if !f.in_place_colors.contains(&color) {
++                                    return false;
++                                }
++                                let tile_image = !has_subpass_input(color);
++                                let features = &p.fields().enabled.features;
++                                let ordered = if tile_image {
++                                    features.contains(
++                                        &crate::device::requirements::VkFeature::ShaderTileImageColorReadAccess,
++                                    )
++                                } else {
++                                    features.contains(
++                                        &crate::device::requirements::VkFeature::RasterizationOrderColorAttachmentAccess,
++                                    )
++                                };
++                                if !crate::pipeline::extended_blend::shader_blend_supported(
++                                    a.pixel_format,
++                                    &b,
++                                ) || !ordered
++                                {
++                                    return false;
++                                }
++                                let has_input = |slot: u32| {
++                                    if tile_image {
++                                        slot < crate::pipeline::IN_PLACE_COLORS
++                                    } else {
++                                        has_subpass_input(slot)
++                                    }
++                                };
++                                if !has_input(color) {
+                                     return false;
+                                 }
+                                 if metal::format::second_plane(a.pixel_format).is_some()
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+index 4c3d760..cb4c4a1 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+@@ -1293,3 +1293,71 @@ fn ordered_r32_add_reads_the_input_only_without_native_blend() {
+         check_words_valid(&words, &f.requirements, p).unwrap();
+     }
+ }
++
++/// On a Mali-G1-Ultra-shaped profile (dynamic rendering via `VK_EXT_shader_tile_image` without
++/// `VK_EXT_attachment_feedback_loop_layout`), an uncovered `RGB10A8_2P_XR10` blend lowers to
++/// coherent `OpColorAttachmentReadEXT` and links without set-3 input-attachment descriptors.
++#[test]
++fn two_plane_shader_blend_lowers_and_links_with_tile_image_attachments() {
++    use crate::device::{Device, SpirvExtension, VkExtension, VkFeature};
++    use crate::metal::{BlendFactor, BlendOperation, PixelFormat};
++    use crate::pipeline::link::link;
++    use crate::pipeline::sym::ResourceKind;
++    use crate::vk::ColorComponentFlags as C;
++
++    let Some(bc) = fixture() else {
++        return;
++    };
++    let mut desc = crate::pipeline::testing::description("lavapipe").expect("profile");
++    desc.extensions
++        .remove(&VkExtension::ExtAttachmentFeedbackLoopLayout);
++    desc.features
++        .remove(&VkFeature::AttachmentFeedbackLoopLayout);
++    desc.extensions.insert(VkExtension::ExtShaderTileImage);
++    desc.features
++        .insert(VkFeature::ShaderTileImageColorReadAccess);
++    let dev = Device::from_queries(desc).expect("device");
++    let p = dev.profile();
++
++    let mut r = RenderLinkInputs::new();
++    let mut c0 = ColorAttachmentDescriptor::new(PixelFormat::RGB10A82PXR10);
++    c0.blending_enabled = true;
++    c0.source_rgb_blend_factor = BlendFactor::One;
++    c0.destination_rgb_blend_factor = BlendFactor::OneMinusDestinationAlpha;
++    c0.rgb_blend_operation = BlendOperation::Add;
++    c0.source_alpha_blend_factor = BlendFactor::One;
++    c0.destination_alpha_blend_factor = BlendFactor::OneMinusSourceAlpha;
++    c0.alpha_blend_operation = BlendOperation::Add;
++    r.color_attachments[0] = Some(c0);
++    r.color_attachments[1] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA16Float));
++    r.color_attachments[2] = Some(ColorAttachmentDescriptor::new(PixelFormat::R32Float));
++
++    let v = compile(&bc, "rt6_fill_vertex", p).expect("vertex");
++    let mut inputs = fragment_inputs(&r, p);
++    inputs.input_attachments =
++        crate::pipeline::color_writes::input_attachments(&r.color_attachments, false, p);
++    inputs.tile_image_attachments = true;
++    let f = compile_with(&bc, "rt6_fill_rgba16float", p, &inputs).expect("fragment");
++    assert_eq!(f.interface.in_place_colors, [0u32]);
++    assert!(
++        !f.interface
++            .descriptors
++            .iter()
++            .any(|d| matches!(d.slot.kind, ResourceKind::InputAttachment(_))),
++        "tile-image shader blend must not declare set-3 input attachments"
++    );
++    assert!(f
++        .requirements
++        .spirv_extensions
++        .contains(&SpirvExtension::ExtShaderTileImage));
++    let linked = link(&[&v, &f], &render(&r), p).expect("link");
++    let states = &linked.graphics.as_ref().expect("graphics").color_attachments;
++    assert_eq!(states.len(), 4);
++    assert!(states[0].expect("color 0").blend.is_none());
++    assert_eq!(states[0].expect("color 0").write_mask, C::R | C::G | C::B | C::A);
++    assert_eq!(states[3].expect("alpha plane").format, vk::Format::R8_UNORM);
++    for s in [&*v, &*f] {
++        let words = relocate(s, &linked.table).expect("relocate");
++        check_words_valid(&words, &s.requirements, p).expect("spirv-val");
++    }
++}
+-- 
+2.54.0.windows.1
+
