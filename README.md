@@ -1,30 +1,52 @@
-<p align="center">
-  <img src="assets/idroid-logo.svg" alt="iDroid" width="96" height="96">
-</p>
-
-<h1 align="center">iDroid</h1>
+<h1 align="center">iDroid — MT6993 / Mali-G1-Ultra Fork</h1>
 
 <p align="center">
-  Run unmodified iOS natively on Android, inside an ordinary app.<br>
-  No flashing. No root. No CPU emulation.
+  Experimental fork of <a href="https://github.com/tiann/iDroid">tiann/iDroid</a> adapted for
+  <strong>MediaTek Dimensity 9500 (MT6993) / ARM Mali-G1-Ultra MC12</strong>.<br>
+  基于 <a href="https://github.com/tiann/iDroid">tiann/iDroid</a> 的联发科天玑 9500（MT6993）/ ARM Mali-G1-Ultra 实验性适配分支。
 </p>
 
 <p align="center">
-  <a href="https://idroid.run/">Website</a> ·
-  <a href="https://github.com/tiann/iDroid/releases/latest">Download APK</a> ·
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">Demo Video</a> ·
-  <a href="KNOWN-ISSUES.md">Known Issues</a> ·
-  <a href="https://github.com/tiann/iDroid/discussions">Discussions</a>
+  <a href="https://github.com/520Yui940/iDroid/releases">Download Fork APK (Pre-releases)</a> ·
+  <a href="docs/gpu/mt6993-mali-g1-ultra.md">Technical Notes & Build/Test Commands</a> ·
+  <a href="docs/gpu/README.md">GPU Docs</a> ·
+  <a href="https://github.com/tiann/iDroid">Upstream iDroid</a>
 </p>
 
 ---
 
-> **Experimental Fork (`feat/mt6993-mali-g1-ultra`) / 天玑 9500 (MT6993) 实验性适配分支**
->
-> Personal fork of [`tiann/iDroid`](https://github.com/tiann/iDroid) targeting **MediaTek Dimensity 9500 (`MT6993`) / ARM `Mali-G1-Ultra MC12`** (120 Hz pacing, Dynamic Rendering via `VK_EXT_shader_tile_image`, Mali transient tile RAM, render-pass barrier narrowing, and camera compute fixes).
-> See **[docs/gpu/mt6993-mali-g1-ultra.md](docs/gpu/mt6993-mali-g1-ultra.md)** for full technical notes, reproducible build/test commands, measured telemetry, and known gaps, or download experimental builds from **[Releases](../../releases)**.
+## What Changed in This Fork / 改了哪里
+
+All GPU/runtime changes (**WP-2 ~ WP-6**) are capability-driven via standard Vulkan queries (no SoC/vendor hardcoding). App/host changes (**WP-1**, **UpdateCheck**) apply to this fork's APK (`--frame-hint-cap N` is opt-in).
+
+| Stage | Exact Files / Patches | What It Changes / 解决的问题 |
+|---|---|---|
+| **WP-1** | `app/AndroidManifest.xml`, `app/jni/display.c`, `app/src/dev/idroid/panel/PanelView.java`, `gpu/host/frame_hint.hpp`, `gpu/host/gpu-host.cpp` | Marks `appCategory="game"` and requests `FIXED_SOURCE` 120 Hz on `Surface` / `ASurfaceTransaction` to prevent OEM 60 Hz caps; adds `--frame-hint-cap N` for MediaTek PowerHAL's 5-thread ADPF session cap. |
+| **WP-2** | `gpu/patches/metal2vulkan/0043-*`, `gpu/patches/reims-vgpu/0024-*` | Unlocks Vulkan Dynamic Rendering via `VK_EXT_shader_tile_image` even when `VK_EXT_attachment_feedback_loop_layout` is absent (Mali `r54p1`). |
+| **WP-3** | `gpu/patches/metal2vulkan/0044-*` | Adds a 128-bit digest in `HostOvers` to skip redundant `OverCause::HostMemory` copies and narrows `Coherence` flush/invalidate ranges. |
+| **WP-4 / 4.2** | `gpu/patches/metal2vulkan/0045-*`, `0047-*` | Backs `MTLStorageModeMemoryless` with `TRANSIENT_ATTACHMENT` + `LAZILY_ALLOCATED` tile RAM on Mali, and restricts deferred secondary command buffers (`STORE_OP_DONT_CARE`) strictly to transient memoryless passes so regular CoreAnimation passes stay on fast primary command buffers. |
+| **WP-5** | `gpu/patches/metal2vulkan/0046-*`, `gpu/patches/reims-vgpu/0025-*` | Fixes two `cameracaptured` compute refusals on Mali: formatless integer (`Sint`/`Uint`) storage texture slice writes (`rwppCornerResponseShort`) and 32 KiB shared-memory overflow from emulated simdgroup scratch via `PrivateArena` spill (`H13FastBayerProc::generateImbMapPerThreadgroup`); logs numeric attachment formats on refused render pipelines. |
+| **WP-6** | `gpu/patches/metal2vulkan/0048-*` | Skips duplicate `ALL_COMMANDS → ALL_COMMANDS` pass-start memory barriers immediately after `PassHomeBarriers`, narrows attachment enter/leave transitions to `COLOR_ATTACHMENT_OUTPUT` / `EARLY\|LATE_FRAGMENT_TESTS` (unblocking Mali's Vertex/Tiler queue), and excludes `COMPUTE_SHADER` from `PassHomeBarriers` `src_stage_mask`. |
+| **Fork App** | `app/src/dev/idroid/panel/UpdateCheck.java` | Points in-app update checks to `520Yui940/iDroid` instead of upstream `tiann/iDroid`; Pre-release APKs use side-by-side package ID `dev.idroid.mt6993` (**iDroid MT6993**) so official `dev.idroid.panel` and its firmware stay untouched. |
+
+## Measured on MT6993 / Mali-G1-Ultra (1260×2800 @ 120 Hz)
+
+| Metric (`gpu-host.log`, live iOS) | Initial Baseline | WP-5.1 | **WP-6 (Current)** |
+|---|---|---|---|
+| Session avg swap-to-picture median | `17.7 ms` | `15.1 ms` | **`11.2 ms`** (`5.6 ms` on 93 FPS segments, peak **118 FPS / 0 dropped**) |
+| Heavy `backboardd` burst GPU time | `907.8 ms/s` | `904.4 ms/s` (`23.4 ms` max @ `1,845` passes / `11,417` draws) | **`797.0 ms/s`** (`15.4 ms` max @ `2,807` passes / `23,311` draws, 83 FPS) |
+| `cameracaptured` compute refusals (`rwppCornerResponseShort`, `H13FastBayerProc`) | `2` | `0` | **`0`** (`0` `VK_ERROR_DEVICE_LOST`) |
+
+## Known Remaining Gaps / 已知未解决项
+
+- `fragmentTransformYUV` (`MTLPixelFormat` 546 / `RGB10_420_2P_PACKED`) and `StyleEngine::Apply` (`Feature::ArgumentBufferTextures`) remain unsupported upstream.
+- `cnnConvWinograd_8x8_3x3_32x32_256` (Camera MPS post-processing) requires `VK_KHR_maintenance8`, which Mali `r54p1` does not expose.
+- Pre-release APKs repacked on Windows bundle upstream `v0.6` `libfwprep.so` / `libikernel.so` / `ISP.mediacapture` (`Back Ultra Wide Camera` disabled for compatibility; set iOS language manually in iOS Settings).
+- Full build/test/telemetry commands and patch details: **[docs/gpu/mt6993-mali-g1-ultra.md](docs/gpu/mt6993-mali-g1-ultra.md)**.
 
 ---
+
+## About Upstream iDroid
 
 iDroid runs an unmodified iOS system on Android — up to the Home Screen and apps — natively
 on your phone's arm64 CPU, inside an ordinary app, without root or flashing. There is no CPU
