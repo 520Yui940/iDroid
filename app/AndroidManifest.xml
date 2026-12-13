@@ -22,6 +22,7 @@
     <application
         android:label="iDroid"
         android:icon="@mipmap/ic_launcher"
+        android:appCategory="game"
         android:allowBackup="false"
         android:extractNativeLibs="true"
         android:enableOnBackInvokedCallback="true"

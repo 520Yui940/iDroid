@@ -86,7 +86,8 @@ class FrameHint {
   };
 
   // `say` writes a line of the host's log.
-  explicit FrameHint(void (*say)(const char* fmt, ...)) : say_(say) { defaults(); }
+  explicit FrameHint(void (*say)(const char* fmt, ...), size_t max_threads_override = 0)
+      : say_(say), max_threads_override_(max_threads_override) { defaults(); }
 
   // A test's: the service and the process as `seams` gives them, with `manager` its own.
   FrameHint(void (*say)(const char* fmt, ...), const Seams& seams, void* manager)
@@ -276,10 +277,13 @@ class FrameHint {
     }
 
     size_t n = all_.size();
+    const size_t limit = max_threads_override_ > 0 && max_threads_override_ < kMaxSessionThreads
+                             ? max_threads_override_
+                             : kMaxSessionThreads;
     std::vector<int32_t> ranked;
-    if (n > kMaxSessionThreads) {
+    if (n > limit) {
       ranked = preferred();
-      n = kMaxSessionThreads;
+      n = limit;
       if (try_threads(ranked, n)) return;
     } else if (try_threads(all_, n)) return;
     const size_t first = n;  // the largest count actually handed over, for the refusal line
@@ -318,6 +322,7 @@ class FrameHint {
   }
 
   void (*say_)(const char* fmt, ...);
+  size_t max_threads_override_ = 0;
   std::mutex lock_;  // all below
   Seams seams_;
   bool loaded_ = false, refused_ = false;
