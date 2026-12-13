@@ -23,3 +23,8 @@ drivers). For build instructions, architecture overview, and test commands, see
   root, `gpu-host`'s performance hint session (83–93 frames a second on a Home Screen drag
   without it, 100–109 with it), the fewer bytes synced and copied in per frame (announced
   host writes), and the D-Series on the Pixel 10 Pro (101–109 on the same drags).
+- [MediaTek MT6993 (Dimensity 9500) / ARM Mali-G1-Ultra adaptation](mt6993-mali-g1-ultra.md) —
+  experimental fork notes covering 120 Hz pacing (`appCategory="game"`, `FIXED_SOURCE`,
+  `--frame-hint-cap`), Dynamic Rendering via `VK_EXT_shader_tile_image`, `HostOvers` digest &
+  narrowed `Coherence`, Mali transient `LAZILY_ALLOCATED` memoryless attachments, camera
+  compute fixes, render-pass barrier narrowing, reproducible test commands, and known gaps.

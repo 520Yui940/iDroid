@@ -1,63 +1,114 @@
 # MediaTek MT6993 (Dimensity 9500) / ARM Mali-G1-Ultra Adaptation
 
-This document describes the experimental changes on branch `feat/mt6993-mali-g1-ultra` for improving smoothness, memory footprint, 120 Hz display retention, and camera pipeline coverage on **MediaTek MT6993 (Dimensity 9500)** with **ARM Mali-G1-Ultra MC12** (Vulkan driver `v1.r54p1`), while keeping every change capability-driven rather than vendor-hardcoded.
+This document tracks the experimental work on branch `feat/mt6993-mali-g1-ultra` targeting **MediaTek MT6993 (Dimensity 9500)** with **ARM Mali-G1-Ultra MC12** (Vulkan driver `v1.r54p1`).
 
-> **Status:** Experimental personal fork branch based on `tiann/iDroid`. Not an official upstream release.
+> **Status:** Experimental personal fork branch based on `tiann/iDroid` (`591e8c9`). Patch numbers `0043–0048` in `gpu/patches/metal2vulkan/` and `0024–0025` in `gpu/patches/reims-vgpu/` continue from upstream's `#1353` sequence and will need renumbering when rebased onto newer upstream commits.
 
 ---
 
 ## Hardware & Driver Characteristics
 
-- **SoC / GPU:** MediaTek Dimensity 9500 (`MT6993`), ARM `Mali-G1-Ultra MC12` (16-wide subgroup, tile-based architecture)
-- **Key Vulkan capabilities / limits observed on Mali-G1-Ultra:**
-  - Supports `VK_EXT_shader_tile_image` (`shaderTileImageColorReadAccess`, `shaderTileImageDepthReadAccess`, `shaderTileImageStencilReadAccess`), **without** `VK_EXT_attachment_feedback_loop_layout`
-  - Provides `VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT` memory type for `VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT` attachments
-  - `maxComputeSharedMemorySize` = **32 KiB** (32768 bytes)
+- **SoC / GPU:** MediaTek Dimensity 9500 (`MT6993`), ARM `Mali-G1-Ultra MC12` (16-wide subgroup, tile-based deferred renderer)
+- **Observed Vulkan capabilities / limits (`r54p1`):**
+  - Exposes `VK_EXT_shader_tile_image` (`shaderTileImageColorReadAccess`, `shaderTileImageDepthReadAccess`, `shaderTileImageStencilReadAccess`), **without** `VK_EXT_attachment_feedback_loop_layout`
+  - Exposes `VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT` memory type for `VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT` attachments
+  - `maxComputeSharedMemorySize` = **32 KiB** (`32768` bytes)
+  - Lacks `VK_KHR_maintenance8` (runtime texel offsets)
   - MediaTek PowerHAL caps `APerformanceHint` (ADPF) sessions at **5 threads**
-  - OEM display policy (e.g., OriginOS) may lock non-game packages to 60 Hz unless marked `appCategory="game"` with `FIXED_SOURCE` frame-rate requests
+  - OEM display policy (OriginOS) caps non-game packages to 60 Hz unless marked `appCategory="game"` with `FIXED_SOURCE` frame-rate hints
+
+---
+
+## Scope & Activation Model
+
+To be explicit about how each change activates:
+- **WP-2 through WP-6 (GPU runtime & shader translator):** Capability-driven via standard Vulkan feature, memory-type, and limit queries — no SoC or vendor string checks.
+- **WP-1 (Android app & `gpu-host`):** `android:appCategory="game"` and `FIXED_SOURCE` frame-rate hints apply unconditionally to all devices running the APK; `--frame-hint-cap N` is an opt-in `gpu-host` CLI flag.
 
 ---
 
 ## Implemented Changes
 
-### WP-1 — 120 Hz Fixed-Source Pacing & ADPF Thread Cap
-- **Scope:** `app/AndroidManifest.xml`, `app/jni/display.c`, `app/src/dev/idroid/panel/PanelView.java`, `gpu/host/frame_hint.hpp`, `gpu/host/gpu-host.cpp`
-- Marks the application with `android:appCategory="game"` and requests `FRAME_RATE_COMPATIBILITY_FIXED_SOURCE` on both `Surface` and `ASurfaceTransaction`, alongside `preferredRefreshRate` and `preferredDisplayModeId`.
-- Adds `--frame-hint-cap N` to `gpu-host` so platforms with tighter ADPF thread limits (such as MediaTek PowerHAL's 5-thread limit) keep the highest-priority rendering threads in session without repeated refusal retries.
+### WP-1 — 120 Hz Fixed-Source Pacing & ADPF Thread Cap (`ced4b37`)
+- **Files:** `app/AndroidManifest.xml`, `app/jni/display.c`, `app/src/dev/idroid/panel/PanelView.java`, `gpu/host/frame_hint.hpp`, `gpu/host/gpu-host.cpp`
+- Marks the APK `android:appCategory="game"` and requests `FRAME_RATE_COMPATIBILITY_FIXED_SOURCE` on both `Surface` and `ASurfaceTransaction`, alongside `preferredRefreshRate` and `preferredDisplayModeId`.
+- Adds `--frame-hint-cap N` to `gpu-host` so platforms with tighter ADPF session thread caps (e.g. MediaTek PowerHAL's 5-thread cap) keep the top rendering threads in session without repeated refusal retries.
 
-### WP-2 — Dynamic Rendering via `VK_EXT_shader_tile_image`
-- **Scope:** `metal2vulkan` patch `0043`, `reims-vgpu` patch `0024`
-- Unlocks Vulkan Dynamic Rendering when `VK_EXT_shader_tile_image` is available even if `VK_EXT_attachment_feedback_loop_layout` is absent, avoiding legacy `VkRenderPass` fallback overhead on Mali.
+### WP-2 — Dynamic Rendering via `VK_EXT_shader_tile_image` (`e4386ab`)
+- **Patches:** `metal2vulkan/0043`, `reims-vgpu/0024`
+- Unlocks Vulkan Dynamic Rendering when `VK_EXT_shader_tile_image` is available even without `VK_EXT_attachment_feedback_loop_layout`, avoiding legacy `VkRenderPass` fallback overhead on Mali.
 
-### WP-3 — `HostOvers` Digest & Narrowed `Coherence` Flushes
-- **Scope:** `metal2vulkan` patch `0044`
-- Tracks a 128-bit content digest in `HostOvers` to skip redundant `OverCause::HostMemory` uploads when backing memory has not changed.
-- Narrows `Coherence` flush/invalidate ranges to reduce host-to-GPU memory bandwidth pressure.
+### WP-3 — `HostOvers` Digest & Narrowed `Coherence` Flushes (`08ad162`)
+- **Patch:** `metal2vulkan/0044`
+- Computes a 128-bit content digest in `HostOvers` to skip redundant `OverCause::HostMemory` copies when host-backed memory is unchanged, and narrows `Coherence` flush/invalidate ranges.
 
-### WP-4 & WP-4.2 Tune — Mali Transient Memoryless Attachments
-- **Scope:** `metal2vulkan` patches `0045` and `0047`
-- Maps `MTLStorageModeMemoryless` attachments to `VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT` backed by `VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT` memory, keeping transient render targets in Mali on-chip tile memory instead of DRAM.
-- Restricts deferred secondary command buffers (`VK_COMMAND_BUFFER_LEVEL_SECONDARY` used to defer `STORE_OP_DONT_CARE` resolution until `endEncoding`) strictly to genuine transient memoryless passes (`Texture::is_transient()`). Regular `CoreAnimation` / `backboardd` color passes (~1,700–2,100 passes/s during blur overlays) stay on fast primary command buffers, eliminating secondary-CB submission overhead on Mali.
+### WP-4 & WP-4.2 Tune — Mali Transient Memoryless Attachments (`bae044b`, `17a1a4c`)
+- **Patches:** `metal2vulkan/0045`, `metal2vulkan/0047`
+- Maps `MTLStorageModeMemoryless` attachments to `VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT` + `VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT` (Mali on-chip tile RAM).
+- Restricts deferred secondary command buffers (`VK_COMMAND_BUFFER_LEVEL_SECONDARY` for deferred `STORE_OP_DONT_CARE`) strictly to genuine transient memoryless passes (`Texture::is_transient()`), keeping high-frequency CoreAnimation passes on fast primary command buffers.
 
-### WP-5 — Camera Compute Pipeline Fixes & Refusal Diagnostics
-- **Scope:** `metal2vulkan` patch `0046`, `reims-vgpu` patch `0025`
-- **Formatless integer storage texture slice writes (`rwppCornerResponseShort`):** Admits `RuntimeFact::StorageTextureNumericType` on kernel texture identity domains, records per-slot `storage_numeric` in `KernelKey`, auto-probes formatless `Sint`, and selects the `Uint` variant at dispatch time.
-- **32 KiB shared-memory overflow with emulated simdgroup (`H13FastBayerProc::generateImbMapPerThreadgroup`):** When a compute kernel's static threadgroup memory fits in `maxComputeSharedMemorySize` (32 KiB) and only `Tier::Emulated` simdgroup scratch pushes it over the limit (e.g. `32768 + 640 = 33408 > 32768` on 16-wide Mali), spills the per-lane scratch to `PrivateArena` (`PhysicalStorageBuffer`, `Aligned(4)`) with `UniformMemory` workgroup barriers/atomics. No runtime ABI or shader cache codec changes.
-- **Render pipeline format logging:** Logs numeric color/depth/stencil `MTLPixelFormat` values on refused render pipelines (without guest names) to aid diagnosis.
+### WP-5 — Camera Compute Pipeline Fixes & Refusal Diagnostics (`b4eb15a`)
+- **Patches:** `metal2vulkan/0046`, `reims-vgpu/0025`
+- **Formatless integer storage texture slice writes (`rwppCornerResponseShort`):** Admits `RuntimeFact::StorageTextureNumericType` on kernel texture identity domains, adds per-slot `storage_numeric` to `KernelKey`, auto-probes formatless `Sint`, and selects the `Uint` variant at dispatch time.
+- **32 KiB shared-memory overflow with emulated simdgroup (`H13FastBayerProc::generateImbMapPerThreadgroup`):** Spills `Tier::Emulated` per-lane scratch to `PrivateArena` (`PhysicalStorageBuffer`, `Aligned(4)`, `UniformMemory` workgroup barriers/atomics) when static threadgroup memory alone fits within `maxComputeSharedMemorySize` (32 KiB) and only emulated scratch overflows (`32768 + 640 = 33408 > 32768` on 16-wide Mali). No runtime ABI or shader cache codec changes.
+- **Render pipeline refusal diagnostics:** Appends numeric `MTLPixelFormat` attachment IDs (no guest names) to refused render pipeline logs.
+
+### WP-6 — Eliminate Duplicate Pass-Start `ALL_COMMANDS` Barriers & Narrow Attachment Stages
+- **Patch:** `metal2vulkan/0048`
+- Tracks `Building::clean_after_barrier` (set only when `PassHomeBarriers` emits a full `-> ALL_COMMANDS` barrier with no trailing copies, and automatically cleared on every `Building::current()` call). Consecutive render passes skip the duplicate `ALL_COMMANDS -> ALL_COMMANDS` global memory barrier at pass start and emit only a `NONE -> attachment` layout transition.
+- Narrows attachment enter/leave layout transitions to exact `COLOR_ATTACHMENT_OUTPUT` / `EARLY_FRAGMENT_TESTS | LATE_FRAGMENT_TESTS` stages (so entering a pass no longer blocks Mali's Vertex/Tiler queue) and excludes `COMPUTE_SHADER` from `PassHomeBarriers` `src_stage_mask`.
 
 ---
 
-## Verification Summary
+## Reproducible Build & Test Commands
 
-- **Host test suite (`metal2vulkan` / `metal2vulkan-runtime`):**
-  - `metal2vulkan-runtime`: 275/275 tests passing (0 new `tests::one_path` findings)
-  - `the_scratch_must_fit_beside_the_threadgroup_memory`: verified on CPU SPIR-V interpreter (`W8`/`W16`/`W32`, `local=32/48/64`, forward & reverse orders) and validated with NDK `spirv-val --target-env vulkan1.2`
-  - `integer_slice_write_admits_formatless_sint_and_uint_on_identity_domains`: both `Sint` and `Uint` variants validated with NDK `spirv-val`
-  - `store_discard_tests` (2/2), `bgra_twin_tests` (3/3), `engine_imageblock` (17/17) passing
-- **On-device live iOS verification (Mali-G1-Ultra):**
-  - `rwppCornerResponseShort` pipeline refusals: **1 → 0**
-  - `H13FastBayerProc::generateImbMapPerThreadgroup` pipeline refusals: **1 → 0** (0 `VK_ERROR_DEVICE_LOST`)
-  - Identified exact remaining camera render refusal format: `fragmentTransformYUV` color attachment 0 = `MTLPixelFormat` **546** (`RGB10_420_2P_PACKED`)
+### 1. Apply patches and run host unit tests
+```bash
+# From repo root, after preparing work/src/{metal2vulkan,reims-vgpu} via scripts/gpu-sources.sh
+cd work/src/metal2vulkan
+
+# Runtime unit tests (on Windows, 1 pre-existing stage.rs:410 test fails; skip it or run full suite on Linux)
+cargo test -p metal2vulkan-runtime --lib -- --skip stage::tests:: --skip tests::one_path
+
+# Targeted WP-4 / WP-5 translator & SPIR-V validation tests
+cargo test -p metal2vulkan --lib the_scratch_must_fit_beside_the_threadgroup_memory
+cargo test -p metal2vulkan --lib integer_slice_write_admits_formatless_sint_and_uint_on_identity_domains
+cargo test -p metal2vulkan --lib engine_imageblock
+```
+
+### 2. Cross-compile `libreims_vgpu.so` & `libreims_vgpu_compile.so` (ARM64 Android, API 30+)
+```bash
+cd work/src/reims-vgpu
+export RVG_COMMITTED_METALLIBS=1
+# Set CC_aarch64_linux_android / CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER to NDK aarch64-linux-android30-clang
+cargo build --release --target aarch64-linux-android -p reims-vgpu-c
+cargo build --release --target aarch64-linux-android --bin reims-vgpu-compile
+llvm-strip -o libreims_vgpu.so target/aarch64-linux-android/release/libreims_vgpu_c.so
+llvm-strip -o libreims_vgpu_compile.so target/aarch64-linux-android/release/reims-vgpu-compile
+```
+
+### 3. Extract on-device telemetry from `gpu-host.log` (no root needed on debuggable builds)
+```bash
+adb shell "run-as dev.idroid.mt6993 sh -c '
+  grep \"the frame hint:\" files/gpu-host.log | grep -oE \"took [0-9.]+ ms\" | awk \"{s+=\\\$2; n++; if(\\\$2>m)m=\\\$2} END {printf \\\"hint_samples=%d avg_median_ms=%.1f max_median_ms=%.1f\\\\n\\\", n, (n?s/n:0), m}\"
+  grep \"the GPU:.*backboardd\" files/gpu-host.log | grep -oE \"[0-9.]+ ms of the GPU\" | awk \"{s+=\\\$1; n++; if(\\\$1>m)m=\\\$1} END {printf \\\"bb_gpu_samples=%d avg_gpu_ms_per_s=%.1f max_gpu_ms_per_s=%.1f\\\\n\\\", n, (n?s/n:0), m}\"
+'"
+```
+
+---
+
+## Verification Results
+
+### Host Tests (Windows x86_64, `nightly-2026-11-03`)
+- **WP-5 (`b4eb15a`):** `cargo test -p metal2vulkan-runtime --lib` (unfiltered) → `275 passed`; `the_scratch_must_fit_beside_the_threadgroup_memory` (CPU SPIR-V interpreter `W8/W16/W32`, `local=32/48/64`, + NDK `spirv-val --target-env vulkan1.2`) passed; `integer_slice_write_admits_formatless_sint_and_uint_on_identity_domains` (`Sint` & `Uint` via NDK `spirv-val`) passed; `engine_imageblock` 17/17 passed.
+- **WP-6 (`0048`):** `cargo test -p metal2vulkan-runtime --lib -- --skip stage::tests:: --skip tests::one_path` → `272 passed, 1 failed (pre-existing Windows stage.rs:410), 2 ignored, 4 filtered`.
+
+### On-Device Live iOS Telemetry (MT6993 / Mali-G1-Ultra `r54p1`, 1260×2800 @ 120 Hz)
+- **Camera compute refusals (WP-5):** `rwppCornerResponseShort` `1 → 0`; `H13FastBayerProc::generateImbMapPerThreadgroup` `1 → 0` (0 `VK_ERROR_DEVICE_LOST`).
+- **Display pacing (WP-1):** Up to **118 FPS** (`0 dropped`) on light UI drags.
+- **Render-pass barrier narrowing (WP-6 vs WP-5.1):**
+  - Session average swap-to-picture median latency: **`17.7 ms`** (initial baseline) → **`15.1 ms`** (WP-5.1, 57 samples) → **`11.2 ms`** (WP-6, 100 samples; **`5.6 ms`** on smooth 93 FPS segments, below the `6.25 ms` 120 Hz target).
+  - Heavy `backboardd` burst throughput: WP-5.1 hit `904.4 ms/s` (longest `23.4 ms`) at `1,845 render passes / 11,417 draws / 162 compute encoders`; WP-6 ran `2,807 render passes / 23,311 draws / 1,049 compute encoders` in **`797.0 ms/s`** (longest `15.4 ms`, 83 FPS).
 
 ---
 
@@ -65,4 +116,5 @@ This document describes the experimental changes on branch `feat/mt6993-mali-g1-
 
 1. **`fragmentTransformYUV` (`MTLPixelFormat` 546 / `RGB10_420_2P_PACKED`):** Apple's packed 10-bit 4:2:0 format is not currently supported as a render target in `metal2vulkan`.
 2. **`StyleEngine::Apply` (`Feature::ArgumentBufferTextures`):** Photographic Styles filter requires argument-buffer texture support.
-3. **Shader cache warm-up:** First-time camera launch compiles many compute pipelines (`cameracaptured`); once cached persistently under `files/gpu/.cache`, subsequent launches avoid cold-compile stutters.
+3. **`cnnConvWinograd_8x8_3x3_32x32_256` (`Feature::Maintenance8`):** Camera MPS neural post-processing uses runtime texel offsets requiring `VK_KHR_maintenance8`, which Mali `r54p1` does not expose.
+4. **Packaged `libfwprep.so` / `libikernel.so` version in Windows-repacked APKs:** Pre-release APKs repacked on Windows without a Go / Apple Mach-O cross-toolchain bundle upstream `v0.6` `libfwprep.so`, `libikernel.so`, and `ISP.mediacapture` (so `Back Ultra Wide Camera` is disabled in `GuestFiles.java` for compatibility, and iOS system language must be set manually in iOS Settings).
