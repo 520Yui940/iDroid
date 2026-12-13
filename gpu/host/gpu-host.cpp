@@ -215,6 +215,7 @@ bool g_trace = false;  // --trace: a line for each command buffer the GPU comple
 bool g_trace_draws = false;  // --trace-draws: --trace, with each render pass's fragment functions
 bool g_batch = true;  // --no-batch: the bundle's messages one a call, as before SubmitBatch
 bool g_frame_hint = true;  // --no-frame-hint: no performance hint session (frame_hint.hpp)
+size_t g_frame_hint_cap = 0;  // --frame-hint-cap N: optional cap below 32 (e.g. 5 on MTK PowerHAL)
 
 void say(const char* fmt, ...) {
   va_list ap;
@@ -3303,7 +3304,7 @@ class Host {
   static constexpr uint32_t kPresentCopied = 0x49444350;  // IDCP, CompleteAnswer::android_copy_notice
   static constexpr int kPresentDrawnMs = 50;  // how long a present waits for its picture
   std::atomic<uint64_t> presents_not_drawn_{0};
-  FrameHint frame_hint_{say};  // the host's part of each frame, for Android's performance hints
+  FrameHint frame_hint_{say, g_frame_hint_cap};  // the host's part of each frame, for Android's performance hints
   enum class CopyState : uint8_t { kPending, kDrawn, kRefused };
   std::mutex present_lock_;  // all below; held over a present's post, and under no other lock
   std::condition_variable copy_changed_;
@@ -3430,6 +3431,8 @@ int main(int argc, char** argv) {
       g_batch = false;
     } else if (!strcmp(argv[arg], "--no-frame-hint")) {
       g_frame_hint = false;
+    } else if (!strcmp(argv[arg], "--frame-hint-cap") && arg + 1 < argc) {
+      g_frame_hint_cap = static_cast<size_t>(strtoull(argv[++arg], nullptr, 0));
     } else {
       break;
     }
