@@ -1,0 +1,59 @@
+From 79da3e45e7411342a2c6118ddb7912bfd8a53449 Mon Sep 17 00:00:00 2001
+From: MT6993 Adaptation <mt6993@local>
+Date: Sun, 13 Dec 2026 15:14:58 +0800
+Subject: [PATCH] vulkan: log tile_image_color_read in RtForms diagnostic line
+
+Include tile_image_color_read alongside feedback_loop in the startup
+rt capabilities diagnostic line so gpu-host.log clearly records when
+dynamic rendering via VK_EXT_shader_tile_image is active.
+
+Upstream-Status: Pending
+Signed-off-by: MT6993 Adaptation <mt6993@local>
+---
+ crates/reims-vgpu-vulkan/src/rt_platform/device.rs | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+index e8527d4..d9845e6 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+@@ -1698,7 +1698,7 @@ pub fn open(page_size: u64) -> Result<RtObj<RtDevice>, Unopened> {
+ /// <its Debug>; unified_memory <bool>`. A diagnostic: the guest sees nothing of it.
+ struct RtForms<'a> {
+     /// rt's floor answers (`PhysicalDevice::check`), each by its field's name.
+-    floor: [(&'static str, bool); 10],
++    floor: [(&'static str, bool); 11],
+     /// The translator's profile's `limits().max_compute_shared_memory_size`.
+     max_compute_shared_memory_size: u32,
+     /// The profile's `push_window()`.
+@@ -1729,7 +1729,8 @@ impl<'a> RtForms<'a> {
+                 subgroup_uniform_control_flow,
+                 texel_offset_operand,
+                 attachment_reads,
+-                feedback_loop
++                feedback_loop,
++                tile_image_color_read
+             ),
+             max_compute_shared_memory_size: profile.limits().max_compute_shared_memory_size,
+             push_window: profile.push_window(),
+@@ -3305,6 +3306,7 @@ mod tests {
+                 ("texel_offset_operand", false),
+                 ("attachment_reads", true),
+                 ("feedback_loop", false),
++                ("tile_image_color_read", true),
+             ],
+             max_compute_shared_memory_size: 65536,
+             push_window: 256,
+@@ -3316,7 +3318,8 @@ mod tests {
+             "rt capabilities: float16 true, storage_read_without_format false, \
+              buffer_int64_atomics true, shared_int64_atomics false, float64 true, \
+              maximal_reconvergence false, subgroup_uniform_control_flow true, \
+-             texel_offset_operand false, attachment_reads true, feedback_loop false; profile: \
++             texel_offset_operand false, attachment_reads true, feedback_loop false, \
++             tile_image_color_read true; profile: \
+              max_compute_shared_memory_size 65536, push_window 256, subgroups [32, 64]; \
+              unified_memory false"
+         );
+-- 
+2.54.0.windows.1
+
