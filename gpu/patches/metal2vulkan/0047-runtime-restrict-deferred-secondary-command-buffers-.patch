@@ -1,0 +1,71 @@
+From 166f5969549db740adf719660f29671d8b0a99f8 Mon Sep 17 00:00:00 2001
+From: iDroid MT6993 <mt6993@idroid.local>
+Date: Sun, 13 Dec 2026 23:33:51 +0800
+Subject: [PATCH] runtime: restrict deferred secondary command buffers to
+ transient memoryless passes
+
+Live profiling on Mali-G1-Ultra showed CoreAnimation emitting 1700-2200 small render passes/s with StoreAction::Unknown (resolved to Store at endEncoding). Routing every Unknown/DontCare non-memoryless pass through VK_COMMAND_BUFFER_LEVEL_SECONDARY + vkCmdExecuteCommands + reset_graphics_cache() added significant per-pass overhead without saving DRAM bandwidth.
+
+Restrict Pass::has_deferred_store() to passes that attach at least one VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT (MTLStorageModeMemoryless / LAZILY_ALLOCATED) image, preserving zero-DRAM tile discards for memoryless attachments while keeping all regular compositor passes on the fast primary command buffer path.
+
+Signed-off-by: iDroid MT6993 <mt6993@idroid.local>
+---
+ crates/metal2vulkan-runtime/src/pass.rs    | 12 ++++++++----
+ crates/metal2vulkan-runtime/src/texture.rs | 11 +++++++++++
+ 2 files changed, 19 insertions(+), 4 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index d6aa377..18b3709 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -983,9 +983,13 @@ impl Pass {
+             .chain(resolves.filter(|r| r.moves()).map(|r| &r.texture))
+     }
+ 
+-    /// Whether any attachment of the pass may discard its contents at the end of the pass
+-    /// (`StoreAction::DontCare`, `StoreAction::MultisampleResolve`, or `StoreAction::Unknown`
+-    /// before a late store action is set).
++    /// Whether any attachment of the pass is backed by a transient lazily-allocated
++    /// (`MTLStorageModeMemoryless`) image that may discard its contents at the end of the pass.
++    ///
++    /// Restricting deferred secondary-command-buffer recording to passes with genuine transient
++    /// memoryless attachments preserves zero-DRAM-allocation tile discards for `LAZILY_ALLOCATED`
++    /// images without imposing secondary-CB and state-rebind overhead on high-frequency primary
++    /// compositor passes (`StoreAction::Unknown` / non-memoryless `DontCare`).
+     pub(crate) fn has_deferred_store(&self) -> bool {
+         self.colors
+             .iter()
+@@ -993,7 +997,7 @@ impl Pass {
+             .chain(&self.planes)
+             .chain(&self.depth)
+             .chain(&self.stencil)
+-            .any(|t| t.discard_store || t.unknown_store)
++            .any(|t| t.texture.is_transient() && (t.discard_store || t.unknown_store))
+     }
+ 
+     /// Attachment formats for `VkCommandBufferInheritanceRenderingInfo` when recording the pass's
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 6eeb156..5f7f5ad 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -6748,6 +6748,17 @@ impl Texture {
+         self.inner.normalized_color
+     }
+ 
++    /// Whether this texture is backed by a `VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT` image
++    /// (`MTLStorageModeMemoryless` in lazily allocated device memory).
++    pub(crate) fn is_transient(&self) -> bool {
++        match &self.inner.body {
++            Body::Image(image) => image
++                .made_usage
++                .contains(vk::ImageUsageFlags::TRANSIENT_ATTACHMENT),
++            Body::Texels(_) => false,
++        }
++    }
++
+     /// No Metal counterpart: the static note of a read, sample or gather of its texels, where its
+     /// own pixel format is block-compressed ([`PrecisionNote::CompressedTexelDecode`]: a texel is
+     /// the device's decode of its blocks, where Metal interpolates with 6-bit weights), or is
+-- 
+2.54.0.windows.1
+
