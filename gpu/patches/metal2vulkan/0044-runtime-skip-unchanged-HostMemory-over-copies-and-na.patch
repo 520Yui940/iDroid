@@ -1,0 +1,816 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iDroid MT6993 <mt6993@idroid.local>
+Date: Sun, 13 Dec 2026 16:15:41 +0800
+Subject: [PATCH] runtime: skip unchanged HostMemory over-copies and narrow
+ Coherence flushes
+
+Addresses two Mali-specific bottlenecks measured on MT6993 (Mali-G1-Ultra MC12, v1.r54p1):
+
+1. HostOvers (over.rs, submit.rs, complete.rs, texture.rs): Track a 128-bit content digest over mapped OverCause::HostMemory textures so read-only textures whose host bytes have not changed skip redundant per-submission vkCmdCopyBufferToImage copies and ALL_COMMANDS barriers. Any GPU write clears the cached digest and waits until Done::settled() confirms Coherence::settle has invalidated CPU caches before trusting host reads again.
+
+2. Precision Coherence (coherence.rs, command.rs, encoder.rs, render_encoder.rs, texture.rs): Narrow TextureObject::shared_range to the texture's exact byte span (and cover Under::Heap textures), stop unconditionally marking read-only copied_shared textures as written or reached when their leading copy is skipped, and gate use_heap block coherence on proven reads_unbound/writes_unbound flags from shader translation.
+
+Upstream-Status: Pending
+Signed-off-by: iDroid MT6993 <mt6993@idroid.local>
+---
+ crates/metal2vulkan-runtime/src/coherence.rs  |  55 +++-
+ crates/metal2vulkan-runtime/src/command.rs    |  15 +-
+ crates/metal2vulkan-runtime/src/complete.rs   |  16 ++
+ crates/metal2vulkan-runtime/src/encoder.rs    |   4 +
+ crates/metal2vulkan-runtime/src/over.rs       | 263 ++++++++++++++++++
+ .../src/render_encoder.rs                     |   5 +
+ crates/metal2vulkan-runtime/src/submit.rs     |  47 +++-
+ .../src/tests/coherence.rs                    |  16 +-
+ crates/metal2vulkan-runtime/src/texture.rs    |  85 +++++-
+ 9 files changed, 474 insertions(+), 32 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/coherence.rs b/crates/metal2vulkan-runtime/src/coherence.rs
+index 27f1eb5..8b0b301 100644
+--- a/crates/metal2vulkan-runtime/src/coherence.rs
++++ b/crates/metal2vulkan-runtime/src/coherence.rs
+@@ -175,6 +175,15 @@ pub(crate) struct Recorded {
+     pub(crate) atom: u64,
+     /// What its commands may write, as they name it.
+     pub(crate) writes: Writes,
++    /// Extra ranges its commands read (e.g. in-segment `OverCopy` copies into an image of its
++    /// own), beyond `kept.buffers` and in-place `kept.textures`.
++    pub(crate) extra_reached: Writes,
++    /// Whether any recorded draw, dispatch, or ICB execution may read memory outside its bound
++    /// slots (`reads_unbound`), requiring `use_heap` blocks to be flushed before submission.
++    pub(crate) reads_unbound: bool,
++    /// Whether any recorded draw, dispatch, or ICB execution may write memory outside its bound
++    /// slots (`writes_unbound`), requiring `use_heap` blocks to be settled on retirement/events.
++    pub(crate) writes_unbound: bool,
+     /// What its commands reach, as its commit found it: each submission that carries a segment of
+     /// it flushes it all first, and its retirement settles what they may write. `None` before its
+     /// commit and where it reaches none.
+@@ -186,6 +195,12 @@ impl Recorded {
+     pub(crate) fn wrote(&mut self, range: Option<Range>) {
+         self.writes.add(range);
+     }
++
++    /// A command reads `range` (such as an in-segment copy from a Shared buffer into an over-copy
++    /// texture's image); nothing for `None`.
++    pub(crate) fn reached(&mut self, range: Option<Range>) {
++        self.extra_reached.add(range);
++    }
+ }
+ 
+ /// What a committed command buffer's commands reach of Shared memory, merged: every range, which
+@@ -198,31 +213,40 @@ pub(crate) struct Ranges {
+ }
+ 
+ impl Ranges {
+-    /// Of a recording: each buffer and texture over a buffer it keeps (`kept`), each block it keeps
+-    /// (`blocks`: of a heap it uses where Shared), and what its commands may write (`writes`);
+-    /// every heap's block and every texture whose image the runtime's copies write back to its
+-    /// Shared buffer count as written. `None` where it reaches no Shared memory.
++    /// Of a recording: each buffer and in-place texture over a buffer/heap it keeps (`kept`),
++    /// each block it keeps (`blocks`: of a heap it uses where Shared, included in `written` only
++    /// when a command may write through an unbound address and in `reached` only when a command
++    /// may read or write through an unbound address), and what its commands may write or read
++    /// (`held`). Textures in an image of their own (`copied_shared`) are flushed on submission
++    /// only for the leading copies that actually run (`submit.rs`), or via `held.extra_reached`
++    /// for in-segment copies, and settled only when a command actually writes them (`held.writes`).
++    /// `None` where it reaches no Shared memory.
+     pub(crate) fn of(
+         kept: &crate::kept::ByKind,
+         blocks: &[Arc<crate::memory::Block>],
+-        writes: &Writes,
+-        atom: u64,
++        held: &Recorded,
+     ) -> Option<Ranges> {
+         use crate::buffer::BufferObject;
+         use crate::texture::TextureObject;
+-        let mut written = writes.ranges.clone();
+-        let heaps = (blocks.iter())
+-            .filter_map(|block| Range::of_block(&block.memory, 0, block.memory.len, atom));
+-        written.extend(heaps);
++        let atom = held.atom;
++        let mut written = held.writes.ranges.clone();
+         let mut reached: Vec<Range> = (kept.buffers.iter())
+             .filter_map(|buffer| buffer.shared_range(atom))
+             .collect();
++        reached.extend_from_slice(&held.extra_reached.ranges);
++        if held.writes_unbound {
++            let heaps = (blocks.iter())
++                .filter_map(|block| Range::of_block(&block.memory, 0, block.memory.len, atom));
++            written.extend(heaps);
++        } else if held.reads_unbound {
++            let heaps = (blocks.iter())
++                .filter_map(|block| Range::of_block(&block.memory, 0, block.memory.len, atom));
++            reached.extend(heaps);
++        }
+         for texture in kept.textures.iter() {
+-            let range = texture.shared_range(atom);
+-            if texture.copied_shared() {
+-                written.extend(range);
++            if !texture.copied_shared() {
++                reached.extend(texture.shared_range(atom));
+             }
+-            reached.extend(range);
+         }
+         reached.extend_from_slice(&written);
+         if reached.is_empty() {
+@@ -267,6 +291,9 @@ impl Coherence {
+         Box::new(Recorded {
+             atom: self.atom,
+             writes: Writes::default(),
++            extra_reached: Writes::default(),
++            reads_unbound: false,
++            writes_unbound: false,
+             reach: None,
+         })
+     }
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index 2264105..4d60459 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -783,7 +783,7 @@ impl CommandBuffer {
+             let core = Arc::clone(building.device.core());
+             let gpu = &mut building.gpu;
+             if let Some(held) = &mut gpu.coherence {
+-                let reach = Ranges::of(&gpu.kept, &gpu.blocks, &held.writes, held.atom);
++                let reach = Ranges::of(&gpu.kept, &gpu.blocks, held);
+                 held.reach = reach.map(Arc::new);
+                 if let (Some(reach), Some(coherence)) = (&held.reach, &core.coherence) {
+                     coherence.committed(reach);
+@@ -1255,6 +1255,11 @@ impl Building {
+                         )
+                     };
+                     self.host_written |= back.iter().any(|copy| copy.shared);
++                    if let Some(held) = self.coherence() {
++                        for copy in &back {
++                            held.wrote(copy.coherence_range);
++                        }
++                    }
+                 }
+                 // Its end barrier pays what is owed and starts the hazard sets again.
+                 self.owed = None;
+@@ -1974,6 +1979,14 @@ impl Building {
+         // commands.
+         let host = unsafe { over::record(&core.device, command, &copies, &core.counters) };
+         self.host_written |= host;
++        if let Some(held) = self.coherence() {
++            for copy in &copies.back {
++                held.wrote(copy.coherence_range);
++            }
++            for copy in &copies.into {
++                held.reached(copy.coherence_range);
++            }
++        }
+         Ok(())
+     }
+ 
+diff --git a/crates/metal2vulkan-runtime/src/complete.rs b/crates/metal2vulkan-runtime/src/complete.rs
+index 638cbd9..10a78d7 100644
+--- a/crates/metal2vulkan-runtime/src/complete.rs
++++ b/crates/metal2vulkan-runtime/src/complete.rs
+@@ -83,6 +83,9 @@ pub(crate) struct Done {
+     /// The highest progress value the completion thread has seen reached, or, at a loss, that
+     /// the lost device's idle wait covered.
+     completed: AtomicU64,
++    /// The highest progress value whose retirees have finished `command::retire` (including
++    /// `Coherence::settle` CPU cache invalidation).
++    settled: AtomicU64,
+     /// For the device tests: the step of its round the completion thread last entered
+     /// ([`Done::enter`], [`Done::stall`]).
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -243,6 +246,7 @@ impl Done {
+             progress,
+             wake,
+             completed: AtomicU64::new(0),
++            settled: AtomicU64::new(0),
+             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+             step: Mutex::new("none yet".to_owned()),
+         })
+@@ -271,6 +275,12 @@ impl Done {
+         self.completed.load(Ordering::SeqCst)
+     }
+ 
++    /// The highest progress value whose retirees have finished `command::retire` and any
++    /// `Coherence::settle` CPU cache invalidation.
++    pub(crate) fn settled(&self) -> u64 {
++        self.settled.load(Ordering::Acquire)
++    }
++
+     /// For the device tests: the completion thread enters `step` of its round, which a timed-out
+     /// wait names ([`Done::stall`]) where the thread is not in a wait of its own.
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -874,7 +884,9 @@ pub(crate) fn run(core: Arc<Core>) {
+                 calibrated = times::host_time();
+             }
+             let round = Round::at(seen, read, stamped, calibrated);
++            let mut retired_max = 0u64;
+             for (retiree, stamps) in retire.into_iter().zip(stamps) {
++                let retiree_value = retiree.value;
+                 #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+                 if let Some((start, end)) = stamps {
+                     let own = false;
+@@ -916,6 +928,7 @@ pub(crate) fn run(core: Arc<Core>) {
+                 // Its GPU span joins those the later ones' spans lie under: a command buffer's as
+                 // placed, an upload's or a copy-in's by the calibration as it stands.
+                 let own = retiree.retire(&core, completion);
++                retired_max = retired_max.max(retiree_value);
+                 #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+                 if let Some((start, end)) = own {
+                     lock(&core.stamped).push(times::Stamped {
+@@ -936,6 +949,9 @@ pub(crate) fn run(core: Arc<Core>) {
+                     spans.push(span);
+                 }
+             }
++            if retired_max > 0 {
++                done.settled.fetch_max(retired_max, Ordering::Release);
++            }
+             // The GPU's writes before the signals the listeners see are the host's first: the
+             // Shared memory the command buffers in flight may write is settled
+             // (`crate::coherence`).
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index 2f2a423..898e721 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -1561,6 +1561,10 @@ impl ComputeCommandEncoder {
+             pipeline: vk_pipeline,
+         });
+         let interface = &kernel.interface;
++        if let Some(held) = (self.building.as_mut()).and_then(Building::coherence) {
++            held.reads_unbound |= interface.reads_unbound || interface.writes_unbound;
++            held.writes_unbound |= interface.writes_unbound;
++        }
+         if self.facts.module != Some(module) {
+             self.facts.managed = self.reaches_managed(interface);
+             self.facts.host = self.writes_host(interface);
+diff --git a/crates/metal2vulkan-runtime/src/over.rs b/crates/metal2vulkan-runtime/src/over.rs
+index 662ab41..17b07e9 100644
+--- a/crates/metal2vulkan-runtime/src/over.rs
++++ b/crates/metal2vulkan-runtime/src/over.rs
+@@ -59,6 +59,7 @@ use crate::texture::{Image, OverCopy, TextureInner, TextureObject};
+ use ash::vk;
+ use std::collections::{HashMap, HashSet};
+ use std::hash::BuildHasherDefault;
++use std::ptr::NonNull;
+ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+ use std::sync::{Arc, Mutex, Weak};
+ 
+@@ -742,6 +743,220 @@ impl ExportedOvers {
+     }
+ }
+ 
++/// A texture over a buffer in a host-memory import (`OverCause::HostMemory`) in an image of its
++/// own, tracked by [`HostOvers`] so read-only textures whose host bytes have not changed skip
++/// redundant per-submission `vkCmdCopyBufferToImage` copies and GPU barriers.
++struct HostOver {
++    /// The texture, keeping its backing buffer and host-memory import alive while upgraded.
++    texture: Weak<TextureInner>,
++    image: vk::Image,
++    memory: Span,
++    /// Host pointer to the first texel of row 0 in the mapped host-memory import.
++    /// Valid while `texture.upgrade()` succeeds.
++    ptr: NonNull<u8>,
++    width_bytes: usize,
++    height: usize,
++    bytes_per_row: usize,
++    /// 128-bit digest of the host texel bytes as last copied into `image`, or `None` before the
++    /// first copy or after a GPU write touched `memory`.
++    last_digest: Option<(u64, u64)>,
++    /// Highest submission progress value that wrote `memory` on the GPU: until
++    /// `core.done.settled() >= gpu_written_until`, CPU cache invalidation may not yet have run, so
++    /// submissions always copy in without reading or caching host bytes.
++    gpu_written_until: u64,
++}
++
++// SAFETY: `ptr` points into a host-memory import kept alive by `TextureInner -> Named ->
++// BufferInner -> Block`, and is only read after `texture.upgrade()` succeeds on the submit thread.
++unsafe impl Send for HostOver {}
++
++/// Tracks textures over host-memory imports (`OverCause::HostMemory`) in images of their own,
++/// avoiding redundant `vkCmdCopyBufferToImage` uploads when host bytes are unchanged and no GPU
++/// write has modified the backing memory.
++#[derive(Default)]
++pub(crate) struct HostOvers {
++    entries: Vec<HostOver>,
++}
++
++impl HostOvers {
++    /// Registers a `HostMemory` over-copy texture, owing its first copy in.
++    pub(crate) fn add(
++        &mut self,
++        texture: &Arc<TextureInner>,
++        copy: &OverCopy,
++        ptr: NonNull<u8>,
++        width_bytes: usize,
++        height: usize,
++        bytes_per_row: usize,
++    ) {
++        self.entries
++            .retain(|entry| entry.texture.strong_count() > 0);
++        self.entries.push(HostOver {
++            texture: Arc::downgrade(texture),
++            image: copy.image,
++            memory: copy.memory,
++            ptr,
++            width_bytes,
++            height,
++            bytes_per_row,
++            last_digest: None,
++            gpu_written_until: 0,
++        });
++    }
++
++    /// Whether the submission needs to run `vkCmdCopyBufferToImage` for `copy`.
++    /// `settled` is `core.done.settled()`, guaranteeing all GPU writes at or below `settled` have
++    /// completed and had their CPU caches invalidated via `Coherence::settle`.
++    pub(crate) fn takes(&mut self, copy: &OverCopy, settled: u64) -> bool {
++        let Some(entry) = self
++            .entries
++            .iter_mut()
++            .find(|entry| entry.image == copy.image && entry.texture.strong_count() > 0)
++        else {
++            return true;
++        };
++        let Some(_alive) = entry.texture.upgrade() else {
++            return true;
++        };
++        if settled < entry.gpu_written_until {
++            entry.last_digest = None;
++            return true;
++        }
++        // SAFETY: `_alive` keeps the backing buffer and its host-memory import mapped for at least
++        // `height` rows of `width_bytes` at stride `bytes_per_row` (checked in `check_over`).
++        let digest = unsafe {
++            digest_rows(
++                entry.ptr.as_ptr(),
++                entry.width_bytes,
++                entry.height,
++                entry.bytes_per_row,
++            )
++        };
++        if entry.last_digest == Some(digest) {
++            return false;
++        }
++        entry.last_digest = Some(digest);
++        true
++    }
++
++    /// Records that a submission at progress `value` wrote `leans`: any texture whose backing
++    /// bytes may have been written by GPU commands clears its cached digest and waits until
++    /// `settled >= value` before trusting host reads again.
++    pub(crate) fn wrote(&mut self, leans: &Leans, value: u64) {
++        self.entries
++            .retain(|entry| entry.texture.strong_count() > 0);
++        for entry in &mut self.entries {
++            let memory = entry.memory;
++            let changed = leans.untracked
++                || leans.unbound
++                || leans.wrote.meets(memory)
++                || (leans.backed.iter()).any(|&(span, _)| span.meets(memory));
++            if changed {
++                entry.last_digest = None;
++                entry.gpu_written_until = entry.gpu_written_until.max(value);
++            }
++        }
++    }
++}
++
++/// Computes a fast 128-bit content digest over `height` texel rows of `width_bytes` bytes each at
++/// row stride `bytes_per_row`, copying through a 4 KiB stack buffer so no Rust slice reference is
++/// ever formed over cross-process memory that another process might write concurrently.
++///
++/// # Safety
++///
++/// `ptr` must be valid for reads of `(height - 1) * bytes_per_row + width_bytes` bytes (or 0 when
++/// `height == 0 || width_bytes == 0`) for the duration of the call.
++unsafe fn digest_rows(
++    ptr: *const u8,
++    width_bytes: usize,
++    height: usize,
++    bytes_per_row: usize,
++) -> (u64, u64) {
++    const P1: u64 = 0x9E37_79B1_85EB_CA87;
++    const P2: u64 = 0xC2B2_AE3D_27D4_EB4F;
++    const P3: u64 = 0x1656_67B1_9E37_79F9;
++    const P4: u64 = 0x85EB_CA77_C2B2_AE63;
++    const CHUNK_WORDS: usize = 512; // 4 KiB in L1d cache
++    const CHUNK_BYTES: usize = CHUNK_WORDS * 8;
++
++    let mut s0 = P1 ^ (width_bytes as u64);
++    let mut s1 = P2 ^ (height as u64);
++    let mut s2 = P3;
++    let mut s3 = P4;
++    let mut buf = [0u64; CHUNK_WORDS];
++
++    let mut hash_span = |mut src: *const u8, mut rem: usize| {
++        while rem > 0 {
++            let take = rem.min(CHUNK_BYTES);
++            let full_words = take / 8;
++            let tail = take % 8;
++            if tail != 0 {
++                buf[full_words] = 0;
++            }
++            // SAFETY: caller guarantees `src..src+take` is readable; `buf` holds `CHUNK_BYTES`.
++            unsafe {
++                std::ptr::copy_nonoverlapping(src, buf.as_mut_ptr().cast::<u8>(), take);
++            }
++            let words = full_words + usize::from(tail != 0);
++            let mut i = 0;
++            while i + 4 <= words {
++                s0 = s0
++                    .wrapping_add(buf[i].wrapping_mul(P2))
++                    .rotate_left(31)
++                    .wrapping_mul(P1);
++                s1 = s1
++                    .wrapping_add(buf[i + 1].wrapping_mul(P3))
++                    .rotate_left(29)
++                    .wrapping_mul(P2);
++                s2 = s2
++                    .wrapping_add(buf[i + 2].wrapping_mul(P4))
++                    .rotate_left(27)
++                    .wrapping_mul(P3);
++                s3 = s3
++                    .wrapping_add(buf[i + 3].wrapping_mul(P1))
++                    .rotate_left(33)
++                    .wrapping_mul(P4);
++                i += 4;
++            }
++            while i < words {
++                s0 = s0
++                    .wrapping_add(buf[i].wrapping_mul(P2))
++                    .rotate_left(31)
++                    .wrapping_mul(P1);
++                s1 = s1.wrapping_add(s0).rotate_left(17);
++                i += 1;
++            }
++            // SAFETY: `take <= rem` within the caller's readable span.
++            src = unsafe { src.add(take) };
++            rem -= take;
++        }
++    };
++
++    if width_bytes > 0 && height > 0 {
++        if bytes_per_row == width_bytes {
++            hash_span(ptr, width_bytes * height);
++        } else {
++            for row in 0..height {
++                // SAFETY: `row * bytes_per_row + width_bytes` is within the caller's span.
++                let row_ptr = unsafe { ptr.add(row * bytes_per_row) };
++                hash_span(row_ptr, width_bytes);
++            }
++        }
++    }
++
++    let mix = |mut x: u64| {
++        x ^= x >> 33;
++        x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
++        x ^= x >> 33;
++        x = x.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
++        x ^ (x >> 33)
++    };
++    let h0 = mix(s0 ^ s2.rotate_left(19) ^ s3.rotate_left(41));
++    let h1 = mix(s1 ^ s3.rotate_left(23) ^ s0.rotate_left(37));
++    (h0, h1)
++}
++
+ /// Whether two ranges meet.
+ fn meets(a: (u64, u64), b: (u64, u64)) -> bool {
+     a.0 < b.1 && b.0 < a.1
+@@ -933,3 +1148,51 @@ impl ManagedOvers {
+         Some(copy)
+     }
+ }
++
++#[cfg(test)]
++mod host_over_tests {
++    use super::*;
++
++    #[test]
++    fn digest_rows_detects_single_byte_change_and_ignores_row_padding() {
++        // 4 rows of 19 bytes (non-multiple-of-8) at stride 32 bytes.
++        let mut data = vec![0xAAu8; 4 * 32];
++        for row in 0..4 {
++            for col in 0..19 {
++                data[row * 32 + col] = (row as u8).wrapping_mul(31).wrapping_add(col as u8);
++            }
++        }
++        let d0 = unsafe { digest_rows(data.as_ptr(), 19, 4, 32) };
++        let d0_again = unsafe { digest_rows(data.as_ptr(), 19, 4, 32) };
++        assert_eq!(d0, d0_again, "identical bytes produce identical digest");
++
++        // Mutating row padding past width_bytes must NOT change the digest.
++        data[2 * 32 + 25] ^= 0xFF;
++        let d_pad = unsafe { digest_rows(data.as_ptr(), 19, 4, 32) };
++        assert_eq!(d0, d_pad, "padding bytes past width_bytes are ignored");
++
++        // Mutating a single texel byte (including last byte of last row) MUST change digest.
++        data[3 * 32 + 18] ^= 0x01;
++        let d_mut = unsafe { digest_rows(data.as_ptr(), 19, 4, 32) };
++        assert_ne!(d0, d_mut, "single-byte mutation in texels changes digest");
++    }
++
++    #[test]
++    fn digest_rows_contiguous_matches_large_rgba16f_texture() {
++        // Matches real iOS Core Animation 192x192 RGBA16Float (294,912 bytes, stride 1536).
++        let width_bytes = 192 * 8;
++        let height = 192;
++        let mut data: Vec<u8> = (0usize..(width_bytes * height))
++            .map(|i| (i.wrapping_mul(17) ^ (i >> 7)) as u8)
++            .collect();
++        let d0 = unsafe { digest_rows(data.as_ptr(), width_bytes, height, width_bytes) };
++        // Flip 1 bit near the middle of the 288 KiB texture.
++        data[150_001] ^= 0x80;
++        let d1 = unsafe { digest_rows(data.as_ptr(), width_bytes, height, width_bytes) };
++        assert_ne!(d0, d1);
++        // Flip it back: must match d0.
++        data[150_001] ^= 0x80;
++        let d2 = unsafe { digest_rows(data.as_ptr(), width_bytes, height, width_bytes) };
++        assert_eq!(d0, d2);
++    }
++}
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index d4f7624..73188cb 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -3953,6 +3953,11 @@ impl RenderCommandEncoder {
+         };
+         let compiled = &state.inner.compiled;
+         let draws = &compiled.draws;
++        if let Some(held) = (self.building.as_mut()).and_then(Building::coherence) {
++            let commands = matches!(call, Call::Commands { .. });
++            held.reads_unbound |= draws.reads_unbound || draws.writes_unbound || commands;
++            held.writes_unbound |= draws.writes_unbound || (commands && draws.writes_memory);
++        }
+         if !self.facts.held {
+             self.facts
+                 .find(draws, &self.tables, &self.pass, &self.declared, self.srgb)?;
+diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
+index eecc7c4..fa2c7c8 100644
+--- a/crates/metal2vulkan-runtime/src/submit.rs
++++ b/crates/metal2vulkan-runtime/src/submit.rs
+@@ -81,7 +81,7 @@ use crate::fault;
+ use crate::fill;
+ use crate::handed::{self, Hand, Handed, Owed};
+ use crate::memory::{Block, BlockId, Internal};
+-use crate::over::{self, ExportedOvers, Leans};
++use crate::over::{self, ExportedOvers, HostOvers, Leans};
+ use crate::queue::QueueInner;
+ use crate::record::{self, Reach, Recorder};
+ use crate::staging::{At, Oldest, Region, Stage, Staging, REGION_LEN};
+@@ -89,6 +89,7 @@ use crate::texture::{Homing, Image, OverCopy, Restoring, TextureInner, TextureOb
+ use crate::times;
+ use ash::vk;
+ use std::collections::VecDeque;
++use std::ptr::NonNull;
+ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+ 
+@@ -290,6 +291,9 @@ pub(crate) struct WorkState {
+     /// The textures over a buffer in an exported block in an image of their own, and what each
+     /// owes its copy in.
+     exported: ExportedOvers,
++    /// The textures over a buffer in a host-memory import (`OverCause::HostMemory`) in an image of
++    /// their own, avoiding redundant copies when host bytes have not changed.
++    host_overs: HostOvers,
+     /// For the device tests: the progress value of the last submission when the first loss came
+     /// ([`Work::stall`]).
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -835,6 +839,7 @@ impl Work {
+                 span_sleepers: 0,
+                 holds: 0,
+                 exported: ExportedOvers::default(),
++                host_overs: HostOvers::default(),
+                 #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+                 lost_at: 0,
+                 #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -872,6 +877,22 @@ impl Work {
+         self.lock().exported.add(texture, copy, addressed);
+     }
+ 
++    /// Keeps `texture`, over a buffer in a host-memory import (`OverCause::HostMemory`) in an
++    /// image of its own whose copy is `copy`, tracking its host bytes (`HostOvers`).
++    pub(crate) fn host_over(
++        &self,
++        texture: &Arc<TextureInner>,
++        copy: &OverCopy,
++        ptr: NonNull<u8>,
++        width_bytes: usize,
++        height: usize,
++        bytes_per_row: usize,
++    ) {
++        self.lock()
++            .host_overs
++            .add(texture, copy, ptr, width_bytes, height, bytes_per_row);
++    }
++
+     /// The bytes `range` of `block` changed ahead of every command buffer committed from now on,
+     /// by work recorded into the upload (a zero fill) or by the other API's writes, which
+     /// [`Block::external_writes_done`](crate::Block::external_writes_done) marks: the textures
+@@ -2437,9 +2458,30 @@ impl WorkState {
+         }
+         // Over an exported block, a texture takes its copy in only where an event changed its
+         // bytes, and the batch's writes change those they meet (`crate::over::ExportedOvers`).
++        // Over a host-memory import (`OverCause::HostMemory`), a texture takes its copy in only
++        // when its mapped host bytes changed or an unsettled GPU write touched its memory
++        // (`crate::over::HostOvers`).
+         let through = batch.leads.last().copied().unwrap_or(0);
++        let settled = core.done.settled();
+         let exported = &mut self.exported;
+-        (batch.overs).retain(|copy| !copy.exported || exported.takes(copy, through));
++        let host_overs = &mut self.host_overs;
++        (batch.overs).retain(|copy| {
++            if copy.exported {
++                exported.takes(copy, through)
++            } else if copy.kind.cause == crate::OverCause::HostMemory {
++                host_overs.takes(copy, settled)
++            } else {
++                true
++            }
++        });
++        if core.coherence.is_some() {
++            for copy in &batch.overs {
++                if let Some(range) = copy.coherence_range {
++                    let flushes = batch.flushes.get_or_insert_with(Box::default);
++                    flushes.copied.push(range);
++                }
++            }
++        }
+         self.exported.wrote(&batch.leans);
+         // The copy-ins captured at or before the number of a command buffer that goes first in
+         // it, each ahead of the first such one, and the copies back owed to the textures over
+@@ -2483,6 +2525,7 @@ impl WorkState {
+         let alone = self.awaited;
+         self.progress += parts + u64::from(alone);
+         let value = self.progress;
++        self.host_overs.wrote(&batch.leans, value);
+         let first = value + 1 - parts;
+         let uploaded = match alone {
+             true => first - 1,
+diff --git a/crates/metal2vulkan-runtime/src/tests/coherence.rs b/crates/metal2vulkan-runtime/src/tests/coherence.rs
+index 65f588d..9e7969d 100644
+--- a/crates/metal2vulkan-runtime/src/tests/coherence.rs
++++ b/crates/metal2vulkan-runtime/src/tests/coherence.rs
+@@ -645,9 +645,12 @@ mod on_device {
+                     indices.next(),
+                 ))
+                 .unwrap_or_else(|error| panic!("{name}: {form}: a view: {error}"));
+-                let own = atoms(block.offset, len, atom);
++                let texels = u64::from(HEIGHT - 1) * pitch + row;
++                let own = atoms(block.offset, texels, atom);
+                 let into = atoms(out_block.offset, packed, atom);
+-                let written = into + if copied { own } else { 0 };
++                // Read-only blits from a texture over a Shared buffer never write the texture's
++                // buffer, so completion settles only the destination buffer.
++                let written = into;
+                 for (what, texture) in [("the texture", &texture), ("its view", &view)] {
+                     // The first read takes the image's first use; the second is counted.
+                     read(
+@@ -664,9 +667,8 @@ mod on_device {
+                     assert_eq!(
+                         made,
+                         one_submission(own + into, written),
+-                        "{name}: {form}, {what}: the submission flushes the texture's buffer and \
+-                         the destination; the completion settles the destination, and the \
+-                         texture's buffer where it is an image of its own"
++                        "{name}: {form}, {what}: the submission flushes the texture's span and \
++                         the destination; the completion settles only the destination"
+                     );
+                     assert!(
+                         bytes_of(&out) == rows(&host, (row, pitch, HEIGHT)),
+@@ -823,9 +825,9 @@ mod on_device {
+             );
+             assert_eq!(
+                 made,
+-                one_submission(both + whole, into + whole),
++                one_submission(both + whole, into),
+                 "{name}: the submission flushes the heap's block with the bound buffers; the \
+-                 completion settles the block and the buffer the kernel writes"
++                 completion settles only the bound buffer written (ab_address has writes_unbound=false)"
+             );
+             assert_eq!(bytes_of(&out), host, "{name}: the words read");
+         });
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 1cad6f3..d5ed3f0 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -2721,10 +2721,42 @@ impl Device {
+             (buffer.over_entries()).add(texture.inner.id, image, copy, copy.range);
+         }
+         // Over an exported block, or a Shared block whose host writes the consumer announces, the
+-        // submissions keep what changes its bytes (`crate::over::ExportedOvers`).
+-        if let Some((buffer, copy)) = texture.copied_over().filter(|(_, copy)| copy.exported) {
+-            if let Some(addressed) = buffer.held().0.events_addressed() {
+-                core.work.exported_over(&texture.inner, &copy, addressed);
++        // submissions keep what changes its bytes (`crate::over::ExportedOvers`). Over a
++        // host-memory import whose linear image the device declined (`OverCause::HostMemory`),
++        // submissions track a 128-bit digest of the mapped host bytes (`crate::over::HostOvers`)
++        // so read-only textures skip redundant per-submission `vkCmdCopyBufferToImage` copies.
++        if let Some((buffer, copy)) = texture.copied_over() {
++            if copy.exported {
++                if let Some(addressed) = buffer.held().0.events_addressed() {
++                    core.work.exported_over(&texture.inner, &copy, addressed);
++                }
++            } else if copy.kind.cause == OverCause::HostMemory {
++                if let (Some(base), Some(named), Some(unit)) = (
++                    buffer.contents(),
++                    texture.inner.named.as_ref(),
++                    texture.inner.unit,
++                ) {
++                    let place = named.places[0];
++                    let d = &texture.inner.descriptor;
++                    let width_bytes = usize::try_from(u64::from(d.width) * u64::from(unit.bytes));
++                    let bytes_per_row = usize::try_from(place.bytes_per_row);
++                    let height = usize::try_from(d.height);
++                    let offset = usize::try_from(place.offset);
++                    if let (Ok(width_bytes), Ok(bytes_per_row), Ok(height), Ok(offset)) =
++                        (width_bytes, bytes_per_row, height, offset)
++                    {
++                        // SAFETY: `check_over` verified `place.offset + (height - 1) * bytes_per_row + width_bytes <= buffer.length()`.
++                        let ptr = unsafe { std::ptr::NonNull::new_unchecked(base.as_ptr().add(offset)) };
++                        core.work.host_over(
++                            &texture.inner,
++                            &copy,
++                            ptr,
++                            width_bytes,
++                            height,
++                            bytes_per_row,
++                        );
++                    }
++                }
+             }
+         }
+         Ok(texture)
+@@ -8160,11 +8192,38 @@ pub(crate) trait TextureObject {
+         })
+     }
+ 
+-    /// The Shared memory of the buffer it lies over or names the bytes of, where it has one
+-    /// ([`BufferObject::shared_range`]): what the flushes and invalidates of Shared memory name
+-    /// (`crate::coherence`).
++    /// The Shared memory of the texture's bytes in the buffer or heap it lies over, where it has
++    /// one (`crate::coherence`): narrowed to the texture's own byte span for single-place 2D
++    /// textures and texture buffers, falling back to the whole backing buffer for multi-place
++    /// managed textures, and covering textures placed directly in a Shared heap (`Under::Heap`).
+     fn shared_range(&self, atom: u64) -> Option<crate::coherence::Range> {
+-        (self.object().named.as_ref()).and_then(|named| named.buffer.shared_range(atom))
++        let inner = self.object();
++        if let Some(named) = inner.named.as_ref() {
++            let d = &inner.descriptor;
++            if named.places.len() == 1
++                && d.depth == 1
++                && d.array_length == 1
++                && d.mipmap_level_count == 1
++            {
++                if let Some(unit) = inner.unit {
++                    let place = named.places[0];
++                    let row = u64::from(d.width) * u64::from(unit.bytes);
++                    let len = u64::from(d.height.saturating_sub(1)) * place.bytes_per_row + row;
++                    return named.buffer.shared_span(place.offset, len, atom);
++                }
++            }
++            return named.buffer.shared_range(atom);
++        }
++        if let Some(image) = inner.image_of() {
++            if let Some(Under::Heap {
++                block,
++                at: Some(at),
++            }) = &image._under
++            {
++                return crate::coherence::Range::of_block(&block.memory, *at, image.bytes, atom);
++            }
++        }
++        None
+     }
+ 
+     /// Whether the host reads the GPU's writes to it with no copy: a texture in place over a
+@@ -8217,6 +8276,11 @@ pub(crate) trait TextureObject {
+             + u64::from(d.width) * u64::from(unit.bytes);
+         let whole = named.buffer.span();
+         let image = inner.imaged();
++        let coherence_range = inner
++            .core
++            .coherence
++            .as_ref()
++            .and_then(|c| named.buffer.shared_span(place.offset, end - place.offset, c.atom));
+         let copy = OverCopy {
+             image: image.image,
+             home: image.home,
+@@ -8235,6 +8299,7 @@ pub(crate) trait TextureObject {
+             class: device_copy.is_none().then_some(block.memory.class),
+             imported: device_copy.is_none() && block.memory.imported(),
+             exported: device_copy.is_none() && block.copies_on_events(),
++            coherence_range,
+             kind: OverCopyKind {
+                 cause,
+                 pixel_format: d.pixel_format,
+@@ -9394,6 +9459,10 @@ pub(crate) struct OverCopy {
+     /// The bytes shaders reach are in an exported block, whose copies in wait for an event that
+     /// changes them (`crate::over::ExportedOvers`).
+     pub(crate) exported: bool,
++    /// The Shared coherence range of the texels in the backing buffer, where the device holds a
++    /// [`crate::coherence::Coherence`] state; `None` on host-coherent devices or Private/Managed
++    /// device-copy buffers.
++    pub(crate) coherence_range: Option<crate::coherence::Range>,
+     /// Why the texture is not in place (the pair of [`Metrics`](crate::Metrics) its copies count
+     /// in too), and its pixel format, size and usage: the kind its copies name
+     /// ([`Counters::over_copy_kinds`]).
+-- 
+2.54.0.windows.1
+
