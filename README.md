@@ -19,6 +19,29 @@
 
 ---
 
+> **Fork Branch Notice (`feat/mt6993-mali-g1-ultra`) / 分支说明**
+>
+> This is an **experimental personal fork branch** of [`tiann/iDroid`](https://github.com/tiann/iDroid) focused on improving GPU rendering performance, memory efficiency, 120 Hz pacing, and camera pipeline compatibility on **MediaTek Dimensity 9500 (`MT6993`) / ARM `Mali-G1-Ultra MC12`** (and other Mali / tile-based Vulkan GPUs).
+>
+> 本分支是基于 [`tiann/iDroid`](https://github.com/tiann/iDroid) 的**个人实验性适配分支**，主要针对 **联发科天玑 9500（`MT6993`）+ ARM `Mali-G1-Ultra MC12`**（及其他支持 `VK_EXT_shader_tile_image` 的 Mali 移动 GPU）进行图形渲染、内存带宽、120 Hz 刷新率与相机管线优化。所有改动均按 Vulkan 能力探测启用，不硬编码特定机型。
+>
+> **Summary of Changes / 主要改动（详见 [docs/gpu/mt6993-mali-g1-ultra.md](docs/gpu/mt6993-mali-g1-ultra.md)）：**
+>
+> | Stage | Area | What Changed / 解决的问题 |
+> |---|---|---|
+> | **WP-1** | `app`, `gpu-host` | Mark `appCategory="game"`, request `FIXED_SOURCE` 120 Hz on Surface/ASurfaceTransaction, and add `--frame-hint-cap N` for MediaTek PowerHAL's 5-thread ADPF session cap. |
+> | **WP-2** | `metal2vulkan`, `reims-vgpu` | Unlock Vulkan Dynamic Rendering via `VK_EXT_shader_tile_image` without requiring `VK_EXT_attachment_feedback_loop_layout`. |
+> | **WP-3** | `metal2vulkan` | Skip redundant `OverCause::HostMemory` copies using a 128-bit digest (`HostOvers`) and narrow `Coherence` flush/invalidate ranges to reduce memory bandwidth. |
+> | **WP-4 / 4.2** | `metal2vulkan` | Back `MTLStorageModeMemoryless` with `VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT` + `LAZILY_ALLOCATED` memory (on-chip tile RAM on Mali) and restrict deferred secondary command buffers (`STORE_OP_DONT_CARE`) strictly to transient memoryless passes so regular CoreAnimation passes stay on fast primary command buffers. |
+> | **WP-5** | `metal2vulkan`, `reims-vgpu` | Fix two `cameracaptured` compute pipeline refusals on Mali: formatless integer storage texture (`Sint`/`Uint`) slice writes (`rwppCornerResponseShort`) and 32 KiB shared-memory overflow from emulated simdgroup scratch via `PrivateArena` spill (`H13FastBayerProc::generateImbMapPerThreadgroup`); add numeric attachment format logging for refused render pipelines. |
+>
+> **Known Limitations / 当前已知限制：**
+> - Experimental work-in-progress; not an official upstream release.
+> - `cameracaptured` still has two upstream unsupported features (`fragmentTransformYUV` using `MTLPixelFormat` 546 `RGB10_420_2P_PACKED`, and `StyleEngine::Apply` requiring `Feature::ArgumentBufferTextures`).
+> - Self-signed builds cannot overwrite the official `dev.idroid.panel` package without losing its existing firmware; use a separate package ID for side-by-side testing.
+
+---
+
 iDroid runs an unmodified iOS system on Android — up to the Home Screen and apps — natively
 on your phone's arm64 CPU, inside an ordinary app, without root or flashing. There is no CPU
 emulation and no hypervisor: a small program, `ikernel`, stands in for Apple's XNU kernel.
