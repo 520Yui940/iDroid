@@ -31,88 +31,49 @@ final class GuestFiles {
 
     static final String LOW_MEMORY = "low-memory-mode";
     /**
-     * Daemons that SpringBoard / Today View / Spotlight / Widgets / Safari / Photos may IPC to.
-     * Never disable these, and actively heal them out of disabled.plist if an older build wrote them.
+     * Legacy labels from earlier experiments — always healed out of disabled.plist so upgrading
+     * never leaves stale entries behind.
      */
     private static final String[] ALWAYS_KEEP_DAEMONS = {
-        "com.apple.chronod",
-        "com.apple.assistantd",
-        "com.apple.assistant_service",
-        "com.apple.assistant_cdmd",
-        "com.apple.siriinferenced",
-        "com.apple.photoanalysisd",
-        "com.apple.cloudphotod",
-        "com.apple.mediaanalysisd.service",
-        "com.apple.GenerativeFunctions.agentstored",
-        "com.apple.aeroml.intentrecommend.intentrecommendd",
-        "com.apple.Archetype.textcontextd",
-        "com.apple.knowledgeconstructiond",
-        "com.apple.biomesyncd",
-        "com.apple.hybridsearchd",
-        "com.apple.searchtoold",
-        "com.apple.bird",
-        "com.apple.CloudSettingsSyncAgent",
-        "com.apple.SafariBookmarksSyncAgent",
-        "com.apple.SecureBackupDaemon",
-        "com.apple.EscrowSecurityAlert",
-        "com.apple.appleaccounttransparencyd",
-        "com.apple.ckdiscretionaryd",
-        "com.apple.cksharingmanagementd",
-        "com.apple.cloudos.meshnetd",
-        "com.apple.SyncAgent",
-        "com.apple.AppSSODaemon",
-        "com.apple.appstorecomponentsd",
-        "com.apple.applicensedeliveryd",
-        "com.apple.appplaceholdersyncd",
-        "com.apple.Maps.mapssyncd",
-        "com.apple.Maps.pushdaemon",
-        "com.apple.bookdatastored",
-        "com.apple.Safari.SafeBrowsing.Service",
-        "com.apple.Safari.passwordbreachd",
+        "com.apple.chronod", "com.apple.assistantd", "com.apple.assistant_service",
+        "com.apple.assistant_cdmd", "com.apple.siriinferenced", "com.apple.photoanalysisd",
+        "com.apple.cloudphotod", "com.apple.mediaanalysisd.service",
+        "com.apple.GenerativeFunctions.agentstored", "com.apple.aeroml.intentrecommend.intentrecommendd",
+        "com.apple.Archetype.textcontextd", "com.apple.knowledgeconstructiond",
+        "com.apple.biomesyncd", "com.apple.hybridsearchd", "com.apple.searchtoold",
+        "com.apple.bird", "com.apple.CloudSettingsSyncAgent", "com.apple.SafariBookmarksSyncAgent",
+        "com.apple.SecureBackupDaemon", "com.apple.EscrowSecurityAlert",
+        "com.apple.appleaccounttransparencyd", "com.apple.ckdiscretionaryd",
+        "com.apple.cksharingmanagementd", "com.apple.cloudos.meshnetd", "com.apple.SyncAgent",
+        "com.apple.AppSSODaemon", "com.apple.appstorecomponentsd", "com.apple.applicensedeliveryd",
+        "com.apple.appplaceholdersyncd", "com.apple.Maps.mapssyncd", "com.apple.Maps.pushdaemon",
+        "com.apple.bookdatastored", "com.apple.Safari.SafeBrowsing.Service",
+        "com.apple.Safari.passwordbreachd", "com.apple.CarPlayApp", "com.apple.airplayd",
+        "com.apple.cmio.ContinuityCaptureAgent", "com.apple.continuitycaptured",
+        "com.apple.companiond", "com.apple.companion_proxy", "com.apple.arkitd",
+        "com.apple.biometrickitd.pearl", "com.apple.avatarsd", "com.apple.alwaysonexclavesd",
+        "com.apple.aned", "com.apple.GameController.gamecontrollerd",
+        "com.apple.CallHistorySyncHelper", "com.apple.callhistoryd", "com.apple.callintelligenced",
+        "com.apple.avconferenced", "com.apple.carrierutilitiesd", "com.apple.cellularcertd",
+        "com.apple.ap.promotedcontentd", "com.apple.attributionkitd",
+        "com.apple.appinstallationmetricsd", "com.apple.OTATaskingAgent", "com.apple.betaenrollmentd",
+        "com.apple.PerformanceTrace.ptpassivecollectiond", "com.apple.aggregated.addaily",
+        "com.apple.ProxiedCrashCopier.ProxyingDevice", "com.apple.crash_mover",
+        "com.apple.ReportMemoryException", "com.apple.ReportSystemMemory",
+        "com.apple.IOAccelMemoryInfoCollector", "com.apple.SiriTTSTrainingAgent",
+        "com.apple.ciphermld", "com.apple.anomalydetectiond",
     };
 
     /**
-     * Strictly non-UI daemons for hardware absent in iDroid (CarPlay, Face ID, ARKit, ANE,
-     * Continuity, AirPlay, Watch companion, Cellular/FaceTime) plus pure telemetry/ads/OTA.
-     * None of these are queried synchronously by SpringBoard or Today View.
+     * Five actually-resident, unused iOS daemons measured via /proc RSS (~683 MB combined)
+     * that are not in fwprep's core or re-enabled lists.
      */
     private static final String[] LOW_MEMORY_DAEMONS = {
-        // Absent Apple hardware & ecosystem accessories
-        "com.apple.CarPlayApp",
-        "com.apple.airplayd",
-        "com.apple.cmio.ContinuityCaptureAgent",
-        "com.apple.continuitycaptured",
-        "com.apple.companiond",
-        "com.apple.companion_proxy",
-        "com.apple.arkitd",
-        "com.apple.biometrickitd.pearl",
-        "com.apple.avatarsd",
-        "com.apple.alwaysonexclavesd",
-        "com.apple.aned",
-        "com.apple.GameController.gamecontrollerd",
-        // Absent cellular / telephony / FaceTime
-        "com.apple.CallHistorySyncHelper",
-        "com.apple.callhistoryd",
-        "com.apple.callintelligenced",
-        "com.apple.avconferenced",
-        "com.apple.carrierutilitiesd",
-        "com.apple.cellularcertd",
-        // Pure ads / OTA / beta / ML training / crash & memory telemetry
-        "com.apple.ap.promotedcontentd",
-        "com.apple.attributionkitd",
-        "com.apple.appinstallationmetricsd",
-        "com.apple.OTATaskingAgent",
-        "com.apple.betaenrollmentd",
-        "com.apple.PerformanceTrace.ptpassivecollectiond",
-        "com.apple.aggregated.addaily",
-        "com.apple.ProxiedCrashCopier.ProxyingDevice",
-        "com.apple.crash_mover",
-        "com.apple.ReportMemoryException",
-        "com.apple.ReportSystemMemory",
-        "com.apple.IOAccelMemoryInfoCollector",
-        "com.apple.SiriTTSTrainingAgent",
-        "com.apple.ciphermld",
-        "com.apple.anomalydetectiond",
+        "com.apple.geod",
+        "com.apple.replayd",
+        "com.apple.mobilerepaird",
+        "com.apple.safetyalertsd",
+        "com.apple.sleepd",
     };
 
     static boolean lowMemory(Context c) {

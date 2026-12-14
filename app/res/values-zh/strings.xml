@@ -180,8 +180,8 @@
     <string name="settings_perf_hud_on">在左上角实时显示 FPS、帧延迟、GPU 占用、可用内存和电池温度（穿透点击）</string>
     <string name="settings_perf_hud_off">已隐藏</string>
     <string name="settings_low_mem">超精简 / 小内存模式</string>
-    <string name="settings_low_mem_on">已开启：仅安全禁用 33 项无对应硬件/纯遥测服务（CarPlay、FaceID、ARKit、AirPlay、蜂窝/FaceTime、广告/OTA）并缩减相机缓存</string>
-    <string name="settings_low_mem_off">安全禁用 33 项无对应硬件与纯遥测服务（CarPlay、FaceID、蜂窝、广告/OTA 等）并缩减相机缓存（不影响负一屏与桌面）</string>
+    <string name="settings_low_mem_on">已开启：精准禁用 5 个常驻无用大户（geod、replayd、mobilerepaird、safetyalertsd、sleepd，约省 680 MB）并缩减相机缓存</string>
+    <string name="settings_low_mem_off">精准禁用 5 个常驻无用大户（geod、replayd、mobilerepaird、safetyalertsd、sleepd，约省 680 MB）并缩减相机缓存</string>
     <string name="launch_start_ios">启动 iOS</string>
     <string name="launch_hint">启动前可随时调整刷新率、清晰度与小内存模式，无需二次重启。</string>
     <string name="launch_on">开</string>
