@@ -182,6 +182,11 @@
     <string name="settings_low_mem">小内存 / 精简模式</string>
     <string name="settings_low_mem_on">已开启：关闭负一屏小组件（chronod）与相册/Siri 后台分析，并缩减相机缓冲（重启 iOS 后生效）</string>
     <string name="settings_low_mem_off">关闭负一屏小组件与非必要后台分析服务，大幅减少内存占用与 Swap 卡顿</string>
+    <string name="launch_start_ios">启动 iOS</string>
+    <string name="launch_hint">启动前可随时调整刷新率、清晰度与小内存模式，无需二次重启。</string>
+    <string name="launch_on">开</string>
+    <string name="launch_off">关</string>
+    <string name="launch_hud_label">性能监控</string>
     <string name="settings_turnip_mode">Turnip GPU 模式</string>
     <string name="settings_turnip_detail">%1$s · 下次启动时生效</string>
     <string name="settings_turnip_safe">安全模式（禁用 UBWC）</string>

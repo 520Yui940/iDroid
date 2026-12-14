@@ -216,7 +216,7 @@ public final class SettingsActivity extends Activity {
         LinearLayout tools = group(getString(R.string.settings_section_tools));
         if (current == Device.PHONE) {
             ui.switchRow(tools, getString(R.string.nav_button), getString(R.string.nav_button_detail),
-                    panelPrefs.getBoolean(QuickButton.ENABLED, true),
+                    panelPrefs.getBoolean(QuickButton.ENABLED, false),
                     (button, checked) -> panelPrefs.edit().putBoolean(QuickButton.ENABLED, checked).apply());
             row(tools, getString(R.string.nav_title), getString(R.string.nav_detail), v -> {
                 startActivity(new android.content.Intent(this, MainActivity.class)
