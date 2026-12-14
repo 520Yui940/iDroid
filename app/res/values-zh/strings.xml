@@ -179,6 +179,9 @@
     <string name="settings_perf_hud">性能悬浮窗（FPS / 占用）</string>
     <string name="settings_perf_hud_on">在左上角实时显示 FPS、帧延迟、GPU 占用、可用内存和电池温度（穿透点击）</string>
     <string name="settings_perf_hud_off">已隐藏</string>
+    <string name="settings_low_mem">小内存 / 精简模式</string>
+    <string name="settings_low_mem_on">已开启：关闭负一屏小组件（chronod）与相册/Siri 后台分析，并缩减相机缓冲（重启 iOS 后生效）</string>
+    <string name="settings_low_mem_off">关闭负一屏小组件与非必要后台分析服务，大幅减少内存占用与 Swap 卡顿</string>
     <string name="settings_turnip_mode">Turnip GPU 模式</string>
     <string name="settings_turnip_detail">%1$s · 下次启动时生效</string>
     <string name="settings_turnip_safe">安全模式（禁用 UBWC）</string>

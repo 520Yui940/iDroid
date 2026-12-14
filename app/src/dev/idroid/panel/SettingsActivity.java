@@ -176,6 +176,16 @@ public final class SettingsActivity extends Activity {
                     button.post(this::render);
                 });
         if (current == Device.PHONE) {
+            boolean lowMem = GuestFiles.lowMemory(this);
+            ui.switchRow(perf, getString(R.string.settings_low_mem),
+                    getString(lowMem ? R.string.settings_low_mem_on : R.string.settings_low_mem_off), lowMem,
+                    (button, checked) -> {
+                        GuestFiles.setLowMemory(this, checked);
+                        hint = getString(R.string.display_next_boot);
+                        button.post(this::render);
+                    });
+        }
+        if (current == Device.PHONE) {
             android.content.SharedPreferences dprefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
             PhoneDisplay display = new PhoneDisplay(dprefs.getInt(PhoneDisplay.WIDTH, 390),
                     dprefs.getInt(PhoneDisplay.SCALE, 3));

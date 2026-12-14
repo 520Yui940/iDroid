@@ -233,6 +233,7 @@ final class CameraLink implements Closeable {
     }
 
     private static boolean constrainedMemory(Context context) {
+        if (GuestFiles.lowMemory(context)) return true;
         ActivityManager am = context.getSystemService(ActivityManager.class);
         if (am == null) return false;
         ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();

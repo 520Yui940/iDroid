@@ -29,6 +29,27 @@ final class GuestFiles {
 
     private GuestFiles() { }
 
+    static final String LOW_MEMORY = "low-memory-mode";
+    private static final String[] LOW_MEMORY_DAEMONS = {
+        "com.apple.chronod",
+        "com.apple.photoanalysisd",
+        "com.apple.cloudphotod",
+        "com.apple.mediaanalysisd.service",
+        "com.apple.siriinferenced",
+        "com.apple.knowledgeconstructiond",
+        "com.apple.biomesyncd",
+        "com.apple.hybridsearchd",
+        "com.apple.searchtoold",
+    };
+
+    static boolean lowMemory(Context c) {
+        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(LOW_MEMORY, false);
+    }
+
+    static void setLowMemory(Context c, boolean on) {
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(LOW_MEMORY, on).apply();
+    }
+
     static void install(Context c, File root) {
         Device device = Device.current(c);
         if (device == Device.MAC) {
@@ -49,6 +70,7 @@ final class GuestFiles {
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copy(c, "assets/daemons/", new File(root, "usr/libexec"));
         daemonJobs(c, root);
+        applyLowMemoryDaemons(root, lowMemory(c));
         shallowFramebuffer(root);
         timeZone(root, device);
         registry(c, root);
@@ -187,6 +209,49 @@ final class GuestFiles {
      * a root needs (an older prune version, a missing stamp, iDroid's jobs, the guest daemons
      * present) and changes nothing where it is current, so it runs before every boot.
      */
+    /**
+     * Toggles non-essential memory-heavy iOS daemons (Today View / Widget host chronod, photo/media
+     * background analyzers, Siri inference, search indexers) in launchd's XML disabled.plist.
+     * Turning the mode off cleanly removes only these entries.
+     */
+    private static void applyLowMemoryDaemons(File root, boolean enabled) {
+        File f = new File(root, "private/var/db/com.apple.xpc.launchd/disabled.plist");
+        if (!f.isFile()) return;
+        try {
+            String xml = new String(readAll(f), java.nio.charset.StandardCharsets.UTF_8);
+            int closeDict = xml.lastIndexOf("</dict>");
+            if (closeDict < 0) return;
+            String updated = xml;
+            if (enabled) {
+                StringBuilder add = new StringBuilder();
+                for (String key : LOW_MEMORY_DAEMONS) {
+                    String tag = "<key>" + key + "</key>";
+                    if (!updated.contains(tag)) {
+                        add.append("\t\t").append(tag).append("\n\t\t<true/>\n");
+                    }
+                }
+                if (add.length() == 0) return;
+                updated = updated.substring(0, closeDict) + add + updated.substring(closeDict);
+            } else {
+                for (String key : LOW_MEMORY_DAEMONS) {
+                    String regex = "(?m)^[ \\t]*<key>" + java.util.regex.Pattern.quote(key)
+                            + "</key>\\r?\\n[ \\t]*<true/>\\r?\\n?";
+                    updated = updated.replaceAll(regex, "");
+                }
+                if (updated.equals(xml)) return;
+            }
+            File fresh = new File(f.getPath() + ".new");
+            try (OutputStream out = new FileOutputStream(fresh)) {
+                out.write(updated.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            fresh.setReadable(true, false);
+            if (!fresh.renameTo(f)) throw new IOException("cannot update " + f);
+            Log.i(TAG, "Low-memory daemons " + (enabled ? "disabled" : "restored") + " in disabled.plist");
+        } catch (IOException e) {
+            Log.w(TAG, "cannot update launchd disabled.plist for low-memory mode", e);
+        }
+    }
+
     private static void daemonJobs(Context c, File root) {
         if (!new File(root, "System/Library/xpc/launchd.plist").exists()
                 && !new File(root, "System/Library/xpc/launchd.plist.orig").exists()) return;

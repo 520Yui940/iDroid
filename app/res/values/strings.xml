@@ -189,6 +189,9 @@
     <string name="settings_perf_hud">Performance HUD</string>
     <string name="settings_perf_hud_on">Shows live FPS, frame latency, GPU load, free RAM, and battery temperature</string>
     <string name="settings_perf_hud_off">Hidden</string>
+    <string name="settings_low_mem">Low-memory / Lite mode</string>
+    <string name="settings_low_mem_on">On: disables Today View widgets (chronod), photo/Siri background analyzers, and trims camera buffers (restart iOS to apply)</string>
+    <string name="settings_low_mem_off">Disable Today View widgets and non-essential background daemons to reduce RAM/Swap usage</string>
     <string name="settings_turnip_mode">Turnip GPU Mode</string>
     <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">Safe (No UBWC)</string>
