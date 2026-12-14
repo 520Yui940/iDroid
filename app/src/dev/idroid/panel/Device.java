@@ -131,11 +131,10 @@ enum Device {
     }
 
     /**
-     * The devices in the order the guide and Settings list them: the phone, then the others
-     * from the nearest to it to the furthest.
+     * This MT6993 fork targets iPhone (iOS 27) only.
      */
     static Device[] listed() {
-        return new Device[] {PHONE, PAD, MAC, WATCH};
+        return new Device[] {PHONE};
     }
 
     /** Whether this device's firmware is installed (Kernel.hasFirmware, for any device; makes no directory). */

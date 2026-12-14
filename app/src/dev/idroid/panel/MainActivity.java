@@ -38,6 +38,11 @@ public final class MainActivity extends Activity {
     private volatile long guestAt;   // when iOS's last came
     private PanelView panel;
     private GuestQuickActions quickActions;
+    private PerfHud perfHud;
+    private boolean launchApproved;
+    private boolean guestLinksStarted;
+    private android.view.View preBootOverlay;
+    private android.widget.TextView preBootSummary;
     private HomeReady homeReady;
     private Kernel.EndListener end;  // Kernel.onEnd while this activity is the one
     private boolean watch;
@@ -187,7 +192,124 @@ public final class MainActivity extends Activity {
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
         if (device == Device.PHONE) quickActions = new GuestQuickActions(this, panel);
         if (savedInstanceState == null) handleQuickActions(getIntent());
+        perfHud = new PerfHud(this);
+        launchApproved = (Kernel.started() && !Kernel.ended())
+                || (savedInstanceState != null && savedInstanceState.getBoolean("launchApproved"));
+        if (!launchApproved && device == Device.PHONE) attachPreBootOverlay();
         UpdateCheck.onLaunch(this);  // a newer release on GitHub: offered in a dialog
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putBoolean("launchApproved", launchApproved);
+    }
+
+    private void attachPreBootOverlay() {
+        Ui ui = new Ui(this);
+        android.widget.LinearLayout root = new android.widget.LinearLayout(this);
+        root.setOrientation(android.widget.LinearLayout.VERTICAL);
+        root.setGravity(android.view.Gravity.CENTER);
+        root.setBackgroundColor(ui.bg);
+        root.setPadding(ui.dp(28), ui.dp(48), ui.dp(28), ui.dp(48));
+        root.setClickable(true);
+
+        android.widget.TextView title = new android.widget.TextView(this);
+        title.setText(getApplicationInfo().loadLabel(getPackageManager()));
+        title.setTextSize(28);
+        title.setTextColor(ui.textPrimary);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setGravity(android.view.Gravity.CENTER);
+        root.addView(title);
+
+        Device dev = Device.current(this);
+        android.widget.TextView sub = new android.widget.TextView(this);
+        sub.setText(dev.name + " · " + dev.system + " " + dev.version);
+        sub.setTextSize(14);
+        sub.setTextColor(ui.textSecondary);
+        sub.setGravity(android.view.Gravity.CENTER);
+        sub.setPadding(0, ui.dp(6), 0, ui.dp(22));
+        root.addView(sub);
+
+        preBootSummary = new android.widget.TextView(this);
+        preBootSummary.setTextSize(13);
+        preBootSummary.setTextColor(ui.textPrimary);
+        preBootSummary.setGravity(android.view.Gravity.CENTER);
+        preBootSummary.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12));
+        android.graphics.drawable.GradientDrawable cardBg = new android.graphics.drawable.GradientDrawable();
+        cardBg.setColor(0xFF1C1C1E);
+        cardBg.setCornerRadius(ui.dp(14));
+        preBootSummary.setBackground(cardBg);
+        android.widget.LinearLayout.LayoutParams sumLp = new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        sumLp.bottomMargin = ui.dp(24);
+        root.addView(preBootSummary, sumLp);
+
+        android.widget.TextView startBtn = new android.widget.TextView(this);
+        startBtn.setText(R.string.launch_start_ios);
+        startBtn.setTextSize(16);
+        startBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        startBtn.setTextColor(0xFF000000);
+        startBtn.setGravity(android.view.Gravity.CENTER);
+        startBtn.setPadding(ui.dp(20), ui.dp(14), ui.dp(20), ui.dp(14));
+        android.graphics.drawable.GradientDrawable startBg = new android.graphics.drawable.GradientDrawable();
+        startBg.setColor(ui.ok);
+        startBg.setCornerRadius(ui.dp(14));
+        startBtn.setBackground(startBg);
+        startBtn.setOnClickListener(v -> {
+            launchApproved = true;
+            if (preBootOverlay != null) preBootOverlay.setVisibility(View.GONE);
+            startGuestBoot();
+            if (quickActions != null) quickActions.setActive(!isInPictureInPictureMode());
+            if (perfHud != null) perfHud.setActive(!isInPictureInPictureMode());
+        });
+        android.widget.LinearLayout.LayoutParams btnLp = new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnLp.bottomMargin = ui.dp(12);
+        root.addView(startBtn, btnLp);
+
+        android.widget.TextView settingsBtn = new android.widget.TextView(this);
+        settingsBtn.setText(R.string.settings_title);
+        settingsBtn.setTextSize(16);
+        settingsBtn.setTextColor(ui.textPrimary);
+        settingsBtn.setGravity(android.view.Gravity.CENTER);
+        settingsBtn.setPadding(ui.dp(20), ui.dp(14), ui.dp(20), ui.dp(14));
+        android.graphics.drawable.GradientDrawable setBg = new android.graphics.drawable.GradientDrawable();
+        setBg.setColor(0xFF2C2C2E);
+        setBg.setCornerRadius(ui.dp(14));
+        settingsBtn.setBackground(setBg);
+        settingsBtn.setOnClickListener(v -> startActivity(
+                new android.content.Intent(this, SettingsActivity.class)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)));
+        root.addView(settingsBtn, btnLp);
+
+        android.widget.TextView hintTv = new android.widget.TextView(this);
+        hintTv.setText(R.string.launch_hint);
+        hintTv.setTextSize(12);
+        hintTv.setTextColor(ui.textSecondary);
+        hintTv.setGravity(android.view.Gravity.CENTER);
+        hintTv.setPadding(0, ui.dp(8), 0, 0);
+        root.addView(hintTv);
+
+        android.view.ViewGroup content = findViewById(android.R.id.content);
+        content.addView(root, new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        preBootOverlay = root;
+        refreshPreBootSummary();
+    }
+
+    private void refreshPreBootSummary() {
+        if (preBootSummary == null) return;
+        Gpu.RefreshMode rm = Gpu.RefreshMode.current(this);
+        android.content.SharedPreferences dp = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
+        int pts = dp.getInt(PhoneDisplay.WIDTH, 390);
+        int scale = dp.getInt(PhoneDisplay.SCALE, 3);
+        String lite = getString(GuestFiles.lowMemory(this) ? R.string.launch_on : R.string.launch_off);
+        String hud = getString(PerfHud.enabled(this) ? R.string.launch_on : R.string.launch_off);
+        preBootSummary.setText(getString(rm.label) + " · " + pts + "pt @" + scale + "x\n"
+                + getString(R.string.settings_low_mem) + ": " + lite + " · "
+                + getString(R.string.launch_hud_label) + ": " + hud);
     }
 
     @Override
@@ -515,7 +637,8 @@ public final class MainActivity extends Activity {
     public void onPictureInPictureModeChanged(boolean small, android.content.res.Configuration config) {
         super.onPictureInPictureModeChanged(small, config);
         if (panel == null) return;
-        if (quickActions != null) quickActions.setActive(resumed && !small);
+        if (quickActions != null) quickActions.setActive(launchApproved && resumed && !small);
+        if (perfHud != null) perfHud.setActive(launchApproved && resumed && !small);
         // The panel and audio stay connected until onStop. Release capture while minimized.
         if (small) {
             panel.cancelTouches();
@@ -550,7 +673,9 @@ public final class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         syncMacDisplay();
-        if (quickActions != null) quickActions.setActive(!isInPictureInPictureMode());
+        if (quickActions != null) quickActions.setActive(launchApproved && !isInPictureInPictureMode());
+        if (perfHud != null) perfHud.setActive(launchApproved && !isInPictureInPictureMode());
+        if (!launchApproved) refreshPreBootSummary();
         if (mac && panel != null) panel.reloadMacPrefs();
         if (mac && macControls != null) {
             macControls.reloadPrefs();
@@ -569,6 +694,7 @@ public final class MainActivity extends Activity {
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         pendingQuickActions = false;
         if (quickActions != null) quickActions.setActive(false);
+        if (perfHud != null) perfHud.setActive(false);
         super.onPause();
     }
 
@@ -625,6 +751,19 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        if (Kernel.started() && !Kernel.ended()) launchApproved = true;
+        if (!launchApproved) {
+            if (preBootOverlay != null) preBootOverlay.setVisibility(View.VISIBLE);
+            refreshPreBootSummary();
+            return;
+        }
+        if (preBootOverlay != null) preBootOverlay.setVisibility(View.GONE);
+        startGuestBoot();
+    }
+
+    private void startGuestBoot() {
+        if (guestLinksStarted) return;
+        guestLinksStarted = true;
         final android.content.Context app = getApplicationContext();
         final PanelLink startLink = link;
         // Seed the phone's ringer position before starting the boot thread so
@@ -778,20 +917,23 @@ public final class MainActivity extends Activity {
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(releaseModifiersIfUnfocused);
         if (macControls != null) macControls.releaseAllModifiers();
-        if (camera != null) { camera.close(); camera = null; }
-        if (haptics != null) { haptics.close(); haptics = null; }
-        volumeHandler.removeCallbacks(volumePoll);
-        panel.sampleFrames();
-        audio.unregisterAudioDeviceCallback(deviceCallback);
-        unregisterReceiver(ringerMode);
-        if (volume != null) volume.stop();
-        if (sound != null) sound.stop();
-        link.stop();
-        if (homeReady != null) homeReady.stop();
-        if (macExternal != null) macExternal.stop();
-        link = new PanelLink(panel, this);
-        volUpHeld = volDownHeld = chord = iosVolUp = iosVolDown = false;  // the new link's server has none down
-        panel.setLink(link);
+        if (guestLinksStarted) {
+            guestLinksStarted = false;
+            if (camera != null) { camera.close(); camera = null; }
+            if (haptics != null) { haptics.close(); haptics = null; }
+            volumeHandler.removeCallbacks(volumePoll);
+            panel.sampleFrames();
+            audio.unregisterAudioDeviceCallback(deviceCallback);
+            unregisterReceiver(ringerMode);
+            if (volume != null) volume.stop();
+            if (sound != null) sound.stop();
+            link.stop();
+            if (homeReady != null) homeReady.stop();
+            if (macExternal != null) macExternal.stop();
+            link = new PanelLink(panel, this);
+            volUpHeld = volDownHeld = chord = iosVolUp = iosVolDown = false;  // the new link's server has none down
+            panel.setLink(link);
+        }
         super.onStop();
     }
 

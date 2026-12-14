@@ -222,12 +222,6 @@ public final class SettingsActivity extends Activity {
         LinearLayout g = group(null);
         updateDetail = row(g, getString(R.string.settings_update), getString(R.string.settings_version, version()), v -> checkUpdate());
         if (checking) updateDetail.setText(R.string.update_checking);
-        ui.switchRow(g, getString(R.string.settings_beta), getString(R.string.settings_beta_detail), UpdateCheck.beta(this),
-                (button, checked) -> {
-                    UpdateCheck.setBeta(this, checked);
-                    if (checked) button.post(this::checkUpdate);  // what turning it on is for
-                });
-        ui.footer(g, getString(R.string.settings_beta_note));
         g = group(getString(R.string.settings_device));
         Device current = Device.current(this);
         for (Device d : Device.listed()) {
@@ -325,6 +319,23 @@ public final class SettingsActivity extends Activity {
         LinearLayout rate = group(null);
         ui.row(rate, getString(R.string.settings_refresh), getString(refresh.detail),
                 R.string.settings_refresh_help, v -> chooseRefreshMode(refresh));
+        boolean hudOn = PerfHud.enabled(this);
+        ui.switchRow(rate, getString(R.string.settings_perf_hud),
+                getString(hudOn ? R.string.settings_perf_hud_on : R.string.settings_perf_hud_off), hudOn,
+                (button, checked) -> {
+                    PerfHud.setEnabled(this, checked);
+                    button.post(this::render);
+                });
+        if (current == Device.PHONE) {
+            boolean lowMem = GuestFiles.lowMemory(this);
+            ui.switchRow(rate, getString(R.string.settings_low_mem),
+                    getString(lowMem ? R.string.settings_low_mem_on : R.string.settings_low_mem_off), lowMem,
+                    (button, checked) -> {
+                        GuestFiles.setLowMemory(this, checked);
+                        hint = getString(R.string.display_next_boot);
+                        button.post(this::render);
+                    });
+        }
         ui.footer(rate, Device.current(this).words(getString(R.string.display_next_boot)));
         if (Gpu.carriesTurnip(this)) {
             Gpu.TurnipMode mode = Gpu.TurnipMode.current(this);

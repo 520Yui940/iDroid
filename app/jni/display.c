@@ -151,11 +151,11 @@ static void set_rate(ASurfaceTransaction* t) {
   }
   if (!g_layer || g_rate == g_rate_set) return;
   if (set_strategy) {
-    set_strategy(t, g_layer->control, g_rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */,
+    set_strategy(t, g_layer->control, g_rate, 1 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE */,
                  1 /* ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS */);
     g_rate_set = g_rate;
   } else if (set_compat) {
-    set_compat(t, g_layer->control, g_rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
+    set_compat(t, g_layer->control, g_rate, 1 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE */);
     g_rate_set = g_rate;
   }
 }

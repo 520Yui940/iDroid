@@ -215,6 +215,7 @@ bool g_trace = false;  // --trace: a line for each command buffer the GPU comple
 bool g_trace_draws = false;  // --trace-draws: --trace, with each render pass's fragment functions
 bool g_batch = true;  // --no-batch: the bundle's messages one a call, as before SubmitBatch
 bool g_frame_hint = true;  // --no-frame-hint: no performance hint session (frame_hint.hpp)
+size_t g_frame_hint_cap = 0;  // --frame-hint-cap N: optional cap below 32 (e.g. 5 on MTK PowerHAL)
 
 void say(const char* fmt, ...) {
   va_list ap;
@@ -3070,9 +3071,19 @@ class Host {
   int32_t present(uint32_t surface, uint64_t* copied, uint64_t since_ns, uint64_t period_ns) {
     *copied = 0;
     if (!display_out_) return kIOReturnUnsupported;
-    if (surface == 0 || !display_out_->showing()) {
-      present_none(surface == 0 ? nullptr : "the app shows nothing");
-      return surface == 0 ? kIOReturnSuccess : kIOReturnUnsupported;
+    if (surface == 0) {
+      present_none(nullptr);
+      return kIOReturnSuccess;
+    }
+    if (!display_out_->showing()) {
+      present_none("the app shows nothing");
+      if (!display_out_->has_shown()) return kIOReturnUnsupported;
+      // Pace hidden background presents (~2 Hz, 500 ms) so backboardd stops
+      // spinning 11-40 CBs/s while the app has no surface, waking immediately
+      // when the user returns to the app.
+      if (!display_out_->wait_while_hidden(500)) {
+        return kIOReturnSuccess;
+      }
     }
     std::unique_lock<std::mutex> hold(present_lock_);
     if (surface == refused_surface_) return kIOReturnUnsupported;
@@ -3095,7 +3106,9 @@ class Host {
       struct timespec ts;
       clock_gettime(CLOCK_MONOTONIC, &ts);
       const uint64_t now = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
-      if (now > since_ns) frame_hint_.report(static_cast<int64_t>(now - since_ns), static_cast<int64_t>(period_ns));
+      if (now > since_ns)
+        frame_hint_.report(static_cast<int64_t>(now - since_ns), static_cast<int64_t>(period_ns),
+                           static_cast<int64_t>(since_ns));
     }
     return kIOReturnSuccess;
   }
@@ -3278,7 +3291,7 @@ class Host {
   static constexpr uint32_t kPresentCopied = 0x49444350;  // IDCP, CompleteAnswer::android_copy_notice
   static constexpr int kPresentDrawnMs = 50;  // how long a present waits for its picture
   std::atomic<uint64_t> presents_not_drawn_{0};
-  FrameHint frame_hint_{say};  // the host's part of each frame, for Android's performance hints
+  FrameHint frame_hint_{say, g_frame_hint_cap};  // the host's part of each frame, for Android's performance hints
   enum class CopyState : uint8_t { kPending, kDrawn, kRefused };
   std::mutex present_lock_;  // all below; held over a present's post, and under no other lock
   std::condition_variable copy_changed_;
@@ -3405,6 +3418,8 @@ int main(int argc, char** argv) {
       g_batch = false;
     } else if (!strcmp(argv[arg], "--no-frame-hint")) {
       g_frame_hint = false;
+    } else if (!strcmp(argv[arg], "--frame-hint-cap") && arg + 1 < argc) {
+      g_frame_hint_cap = static_cast<size_t>(strtoull(argv[++arg], nullptr, 0));
     } else {
       break;
     }

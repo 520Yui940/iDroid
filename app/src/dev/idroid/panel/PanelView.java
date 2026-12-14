@@ -1087,11 +1087,20 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         applyRate(effectiveHz(saver));
     }
 
-    /** Asks for `hz`: the layer's rate at once, the window's mode on the main thread. */
+    /** Asks for `hz`: the layer's rate at once, the surface's and window's mode on the main thread. */
     private void applyRate(int hz) {
         if (hz <= 0) return;
         DisplayLink.frameRate(this, hz);
         post(() -> {
+            android.view.Surface surface = getHolder().getSurface();
+            if (surface != null && surface.isValid()) {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    surface.setFrameRate(hz, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                            android.view.Surface.CHANGE_FRAME_RATE_ALWAYS);
+                } else if (Build.VERSION.SDK_INT >= 30) {
+                    surface.setFrameRate(hz, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+                }
+            }
             Display display = getDisplay();
             if (display == null || !(getContext() instanceof Activity)) return;
             Display.Mode now = display.getMode(), best = null;
@@ -1107,8 +1116,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             if (best == null) return;
             Window window = ((Activity) getContext()).getWindow();
             WindowManager.LayoutParams attrs = window.getAttributes();
-            if (attrs.preferredDisplayModeId == best.getModeId()) return;
+            if (attrs.preferredDisplayModeId == best.getModeId()
+                    && attrs.preferredRefreshRate == best.getRefreshRate()) return;
             attrs.preferredDisplayModeId = best.getModeId();
+            attrs.preferredRefreshRate = best.getRefreshRate();
             window.setAttributes(attrs);
         });
     }

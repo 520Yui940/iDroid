@@ -1,0 +1,51 @@
+From 01f644bceef398e673e44d976d8ad4e41f34857c Mon Sep 17 00:00:00 2001
+From: iDroid MT6993 <mt6993@idroid.local>
+Date: Sun, 13 Dec 2026 23:11:50 +0800
+Subject: [PATCH 29/29] graphics: log render pipeline attachment pixel formats
+ on refusal
+
+Append numeric color/depth/stencil MTLPixelFormat values to refused render pipeline diagnostics (without guest names) so Format NotImplemented refusals such as fragmentTransformYUV report their exact attachment formats.
+
+Signed-off-by: iDroid MT6993 <mt6993@idroid.local>
+---
+ crates/reims-vgpu/src/graphics/decode/mod.rs | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
+index 9082245..e72214f 100644
+--- a/crates/reims-vgpu/src/graphics/decode/mod.rs
++++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
+@@ -7502,6 +7502,18 @@ pub(crate) fn compile_refusing<P: Platform>(
+ ) -> CompiledPipeline<P> {
+     let (obj_id, seqno, kind, key) = (job.obj_id, job.seqno, job.kind(), job.key);
+     let functions = job.functions();
++    let render_formats = match &job.shape {
++        PipelineShape::Render { fields, .. } => Some((
++            fields
++                .colors
++                .iter()
++                .map(|(idx, c)| (*idx, c.pixel_format))
++                .collect::<Vec<_>>(),
++            fields.depth_pixel_format,
++            fields.stencil_pixel_format,
++        )),
++        _ => None,
++    };
+     let mut compiled = match refusing(|| compile_pipeline::<P>(device, job)) {
+         Ok(compiled) => compiled,
+         Err(raise) => CompiledPipeline::refused(obj_id, seqno, kind, raise.to_string()),
+@@ -7512,6 +7524,11 @@ pub(crate) fn compile_refusing<P: Platform>(
+     }
+     if let Some(reason) = compiled.refusal.as_mut() {
+         reason.push_str(&format!("; its functions: {functions}"));
++        if let Some((colors, depth, stencil)) = render_formats {
++            reason.push_str(&format!(
++                "; formats: colors {colors:?} depth {depth} stencil {stencil}"
++            ));
++        }
+     }
+     compiled
+ }
+-- 
+2.54.0.windows.1
+

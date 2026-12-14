@@ -1,0 +1,1418 @@
+From 8ff91bf2c872744191702c5281b73f2b4f226123 Mon Sep 17 00:00:00 2001
+From: iDroid MT6993 <mt6993@idroid.local>
+Date: Sun, 13 Dec 2026 23:11:50 +0800
+Subject: [PATCH 52/54] runtime,translator: handle StorageTextureNumericType
+ variants and spill emulated simdgroup scratch
+
+Fixes two cameracaptured compute pipeline refusals on 16-wide / 32 KiB shared-memory GPUs (Mali-G1-Ultra):
+
+1. Imageblock integer slice writes (e.g. rwppCornerResponseShort) hit NeedsInput(StorageTextureFormat) because AIR omits integer signedness. Admit Kernel Texture StorageTextureNumericType under identity domains and supply formatless Sint/Uint StorageImageChoice variants at pipeline creation and dispatch time in metal2vulkan-runtime.
+2. Emulated 32-lane simdgroup scratch overflows maxComputeSharedMemorySize when static threadgroup memory already fills 32 KiB (e.g. H13FastBayerProc::generateImbMapPerThreadgroup: 32768 + 640 > 32768). When the kernel's static threadgroup memory fits and only the emulated scratch overflows, spill the per-lane exchange scratch into the kernel's device-memory PrivateArena (PushField::PrivateArenaAddress, RuntimeFact::PrivateArena) with Aligned(4) PhysicalStorageBuffer accesses and UniformMemory workgroup barriers.
+
+Verified with CPU SPIR-V interpreter (W8/W16/W32, forward/reverse orders), NDK spirv-val (vulkan1.2), and metal2vulkan-runtime unit tests.
+
+Signed-off-by: iDroid MT6993 <mt6993@idroid.local>
+---
+ crates/metal2vulkan-runtime/src/encoder.rs    |  67 ++++-
+ crates/metal2vulkan-runtime/src/kernel_map.rs |   4 +
+ crates/metal2vulkan-runtime/src/pipeline.rs   | 259 ++++++++++++------
+ crates/metal2vulkan-runtime/src/render.rs     |   1 +
+ .../src/tests/kernel_map.rs                   |   1 +
+ crates/metal2vulkan/src/lower/dispatch.rs     |  47 +++-
+ .../metal2vulkan/src/lower/dispatch/tests.rs  |   1 +
+ crates/metal2vulkan/src/lower/emit.rs         |  38 +++
+ crates/metal2vulkan/src/lower/select.rs       |  26 +-
+ crates/metal2vulkan/src/lower/simd/mod.rs     |  13 +-
+ .../metal2vulkan/src/lower/simd/workgroup.rs  | 139 ++++++++--
+ .../src/tests/engine_imageblock.rs            | 115 ++++++++
+ .../src/tests/engine_simd_emulated.rs         | 202 ++++++++++++--
+ 13 files changed, 777 insertions(+), 136 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index a8831b3..4735b2f 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -30,10 +30,12 @@ use crate::ring::{Placed, CHUNK};
+ use crate::sampler::SamplerState;
+ use crate::texture::{Region, StorageGap, Texture, TextureObject};
+ use ash::vk;
+-use metal2vulkan::metal::format::{integer_channels_word, BICUBIC_TEXELS_UNBOUND};
++use metal2vulkan::error::{Error as TranslationError, RuntimeInput};
++use metal2vulkan::metal::format::{integer_channels_word, sampled_type, BICUBIC_TEXELS_UNBOUND};
+ use metal2vulkan::metal::TextureUsage;
+ use metal2vulkan::pipeline::{
+-    grid_tile, nonuniform_region_bytes, region_bytes, Stage, DEEP_THREADGROUP, GRID_TILE_THREADS,
++    grid_tile, nonuniform_region_bytes, region_bytes, SampledType, SlotClass, SlotRef, Stage,
++    DEEP_THREADGROUP, GRID_TILE_THREADS,
+ };
+ use std::ops::BitOr;
+ use std::sync::atomic::Ordering::Relaxed;
+@@ -1383,15 +1385,57 @@ impl ComputeCommandEncoder {
+                 plane_handles,
+             };
+             self.facts.chroma = chroma;
++            // The texture slots whose integer texel class depends on the bound format's numeric
++            // type (`RuntimeFact::StorageTextureNumericType`, e.g. imageblock integer slice
++            // writes): match the bound texture's `Sint` or `Uint` numeric type, and refuse a
++            // non-integer format cleanly.
++            let mut want_numeric = state.compiled.storage_numeric;
++            let mut first_numeric_mismatch = None;
++            if interface.storage_numeric != 0 {
++                let mut sint = 0u128;
++                let mut uint = 0u128;
++                for slot in 0..TEXTURE_SLOTS {
++                    if (interface.storage_numeric >> slot) & 1 == 0 {
++                        continue;
++                    }
++                    let bit = 1u128 << slot;
++                    match self.textures.get(slot as usize) {
++                        Some(Some(t)) => match sampled_type(t.descriptor().pixel_format) {
++                            Some(SampledType::Sint) => sint |= bit,
++                            Some(SampledType::Uint) => uint |= bit,
++                            _ => {
++                                return Err(Error::Unsupported(Gap::StorageElement {
++                                    slot: Some(slot),
++                                    pixel_format: t.descriptor().pixel_format,
++                                    case: StorageElementCase::Absent,
++                                    backing: t.backing(),
++                                }));
++                            }
++                        },
++                        _ => {
++                            sint |= state.compiled.storage_numeric[0] & bit;
++                            uint |= state.compiled.storage_numeric[1] & bit;
++                        }
++                    }
++                    if ((sint ^ state.compiled.storage_numeric[0]) & bit != 0)
++                        || ((uint ^ state.compiled.storage_numeric[1]) & bit != 0)
++                    {
++                        first_numeric_mismatch = first_numeric_mismatch.or(Some(slot));
++                    }
++                }
++                want_numeric = [sint, uint];
++            }
++            let need_numeric =
++                interface.storage_numeric != 0 && want_numeric != state.compiled.storage_numeric;
+             // The variant of those slots and of the buffers bound at a multiple of 4 below their
+             // argument's alignment, which holds each to what its accesses need, as it checks. A
+             // kernel the consumer compiled has none: its own module refuses such a buffer, and a
+             // 4:2:2 texture it would read.
+-            self.facts.variant = match (first, words, chroma.any()) {
+-                (None, 0, false) => None,
+-                (first, words, _) => {
++            self.facts.variant = match (first, words, chroma.any(), need_numeric) {
++                (None, 0, false, false) => None,
++                (first, words, _, _) => {
+                     let twins = first.map_or([0, 0], |_| [srgb, bgra]);
+-                    match state.variant(twins, words, chroma) {
++                    match state.variant(twins, want_numeric, words, chroma) {
+                         Some(variant) => {
+                             let variant = variant?;
+                             check_alignments(
+@@ -1414,6 +1458,17 @@ impl ComputeCommandEncoder {
+                                     cause: TwoPlaneGap::CompiledFunction,
+                                 }));
+                             }
++                            if let Some(slot) = first_numeric_mismatch {
++                                return Err(Error::translation(TranslationError::NeedsInput(
++                                    RuntimeInput::StorageTextureFormat {
++                                        slot: SlotRef {
++                                            stage: Stage::Kernel,
++                                            class: SlotClass::Texture,
++                                            index: slot,
++                                        },
++                                    },
++                                )));
++                            }
+                             match first {
+                                 Some((slot, gap)) => return Err(element(slot, gap)),
+                                 None => None,
+diff --git a/crates/metal2vulkan-runtime/src/kernel_map.rs b/crates/metal2vulkan-runtime/src/kernel_map.rs
+index 38db6ae..d0ca987 100644
+--- a/crates/metal2vulkan-runtime/src/kernel_map.rs
++++ b/crates/metal2vulkan-runtime/src/kernel_map.rs
+@@ -44,6 +44,10 @@ pub(crate) struct KernelKey {
+     pub(crate) pipeline: PipelineKey,
+     pub(crate) required: Option<[u32; 3]>,
+     pub(crate) srgb: [u128; 2],
++    /// Kernel texture slots lowered with an explicit formatless integer numeric type for
++    /// `RuntimeFact::StorageTextureNumericType` (imageblock integer slice writes): `[0]` = `Sint`,
++    /// `[1]` = `Uint`, bit `i` slot `i`. `[0, 0]` for the initial pipeline content or render states.
++    pub(crate) storage_numeric: [u128; 2],
+     pub(crate) words: u64,
+     pub(crate) arrays: u8,
+     pub(crate) chroma: Chroma,
+diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
+index e8ee65b..2968459 100644
+--- a/crates/metal2vulkan-runtime/src/pipeline.rs
++++ b/crates/metal2vulkan-runtime/src/pipeline.rs
+@@ -77,7 +77,7 @@ use ash::vk;
+ use metal2vulkan::cache::Hash256;
+ use metal2vulkan::device::KERNEL_BUFFER_BINDINGS;
+ use metal2vulkan::error::{
+-    Cause, Error as TranslationError, Feature, PartialThreadgroupsCause, Unsupported,
++    Cause, Error as TranslationError, Feature, PartialThreadgroupsCause, RuntimeInput, Unsupported,
+ };
+ use metal2vulkan::library::{CompiledFunction, FunctionCompileKey};
+ use metal2vulkan::metal::{BindingAccess, BindingType, TextureType, TextureUsage};
+@@ -85,9 +85,9 @@ use metal2vulkan::pipeline::{
+     arena_bytes, threadgroup_constants, AccessSet, BindingSource, BufferKind, CombinedSampler,
+     ComputePipeline, ComputePipelineDescriptor, DescriptorSetLayout, FunctionDescriptor,
+     KernelVariant, LinkedFunctions, LoweringInputs, NumberedSampler, PrecisionNote, PushField,
+-    PushLoc, RuntimeFact, SamplerRef, SlotClass, SlotInterface, SlotRef, SpecKey, Stage,
+-    StageEntries, StageSource, TextureAccess, TextureSlot, GRID_TILE_THREADS, INPUT_ATTACHMENT_SET,
+-    IN_PLACE_COLORS, SECOND_PLANE_SET,
++    PushLoc, RuntimeFact, SampledType, SamplerRef, SlotClass, SlotInterface, SlotRef, SpecKey,
++    Stage, StageEntries, StageSource, StorageImageChoice, StorageImageClass, TextureAccess,
++    TextureSlot, GRID_TILE_THREADS, INPUT_ATTACHMENT_SET, IN_PLACE_COLORS, SECOND_PLANE_SET,
+ };
+ use metal2vulkan::Budget;
+ use std::collections::BTreeSet;
+@@ -240,6 +240,9 @@ pub(crate) struct Compiled {
+     /// The key of an observing kernel's ragged grids at its main pipeline's size, on its
+     /// partial-threadgroups variant ([`Compiled::ragged_key`]), made with the main pipeline.
+     ragged: Option<DispatchVariant>,
++    /// The formatless integer numeric types supplied for `RuntimeFact::StorageTextureNumericType`
++    /// slots when this content was lowered: `[0]` = `Sint`, `[1]` = `Uint`, bit `i` slot `i`.
++    pub(crate) storage_numeric: [u128; 2],
+ }
+ 
+ /// What Metal's compute state answers of a content beside its threads, from its whole module's
+@@ -816,6 +819,10 @@ pub(crate) struct Interface {
+     /// (`TextureSlot::declared_format`), whose reads and writes the bound texture's format answers
+     /// without one: a slot declared with one (a texture atomic's) takes neither answer.
+     pub(crate) formatless: Vec<u32>,
++    /// Kernel texture slots whose integer texel class depends on the bound format's numeric type
++    /// (`RuntimeFact::StorageTextureNumericType`, e.g. imageblock integer slice writes): bit `i`
++    /// slot `i`.
++    pub(crate) storage_numeric: u128,
+     /// The samplers a state of the kernel numbers, in Metal's order
+     /// (`PipelineInterface::numbered_samplers`).
+     pub(crate) numbered: Vec<NumberedSampler>,
+@@ -1234,6 +1241,7 @@ impl crate::Device {
+             pipeline: core.translator.compute_pipeline_key(descriptor),
+             required: descriptor.required_threads_per_threadgroup,
+             srgb: [0; 2],
++            storage_numeric: [0; 2],
+             words: 0,
+             arrays: 0,
+             chroma: Chroma::default(),
+@@ -1244,7 +1252,7 @@ impl crate::Device {
+                 let compiled = Arc::new(Compiled::of(
+                     core,
+                     descriptor,
+-                    ([0, 0], 0, Chroma::default()),
++                    ([0, 0], [0, 0], 0, Chroma::default()),
+                 )?);
+                 core.kernels.keep(key.clone(), compiled, &core.counters)
+             }
+@@ -1289,7 +1297,7 @@ impl Compiled {
+     fn of(
+         core: &Arc<Core>,
+         descriptor: &ComputePipelineDescriptor,
+-        ([srgb, bgra], words, chroma): ([u128; 2], u32, Chroma),
++        ([srgb, bgra], storage_numeric, words, chroma): ([u128; 2], [u128; 2], u32, Chroma),
+     ) -> Result<Compiled, Error> {
+         let core = Arc::clone(core);
+         let budget = Budget::standard();
+@@ -1302,6 +1310,15 @@ impl Compiled {
+                 translator.compile_compute_pipeline(&compiled, &budget)
+             })
+         };
++        let formatless_numeric = |numeric: SampledType| {
++            let mut choice = StorageImageChoice::new(
++                metal2vulkan::vk::Format::UNDEFINED,
++                StorageImageClass::Identity,
++            );
++            choice.numeric = Some(numeric);
++            choice
++        };
++        let mut chosen_numeric = storage_numeric;
+         let (whole, notes, partial, image_only, source, answers) = match &descriptor.kernel {
+             StageSource::Function(function) => {
+                 let entries = &core.entries;
+@@ -1322,6 +1339,22 @@ impl Compiled {
+                         index,
+                     })
+                     .collect();
++                for index in 0..TEXTURE_SLOTS {
++                    let slot = SlotRef {
++                        stage: Stage::Kernel,
++                        class: SlotClass::Texture,
++                        index,
++                    };
++                    if (storage_numeric[0] >> index) & 1 == 1 {
++                        inputs
++                            .storage_images
++                            .insert(slot, formatless_numeric(SampledType::Sint));
++                    } else if (storage_numeric[1] >> index) & 1 == 1 {
++                        inputs
++                            .storage_images
++                            .insert(slot, formatless_numeric(SampledType::Uint));
++                    }
++                }
+                 inputs.word_bound_buffers = (0..BUFFER_SLOTS)
+                     .filter(|&index| words >> index & 1 == 1)
+                     .map(|index| SlotRef {
+@@ -1334,91 +1367,139 @@ impl Compiled {
+                 inputs.chroma_handles = chroma.handles;
+                 inputs.two_plane_slots = chroma_slots(Stage::Kernel, chroma.planes[0]);
+                 inputs.two_plane_handles = chroma.plane_handles;
+-                let plain = translating(&core, || {
++                let mut plain = translating(&core, || {
+                     translator.kernel_inputs_read(function, &inputs, &budget, entries)
+                 })
+                 .map_err(Error::translation)?;
+-                let source = (function, plain.clone());
+-                let inputs = plain.kernel_variant(KernelVariant::PartialThreadgroups);
+                 let lower =
+                     |inputs: &LoweringInputs| lower(&core, function, inputs, &budget, entries);
+-                // The partial-threadgroups variant: what the cache directory holds, else lowered
+-                // where the kernel does not observe its partition; where the translator answers
+-                // that it observes it, it is lowered below, before the plain module the state
+-                // keeps beside it. The translator's refusal of the variant
+-                // (emulated simdgroups, a vote word its workgroup memory cannot hold) is kept like
+-                // a lowering, and so is its answer that the kernel observes it, which a device on
+-                // the directory then reads in place of asking.
+-                let variant_key = *translator.function_compile_key(function, &inputs).digest();
+-                let variant = if let Some(why) = core.caches.refused(&variant_key) {
+-                    core.counters.count(Metric::TranslationsLoaded);
+-                    Found::Refused(why)
+-                } else if let Some(kept) = kept(&core, function, &inputs) {
+-                    Found::Lowered(kept)
+-                } else if core.caches.observed(&variant_key) {
+-                    Found::Unlowered
+-                } else {
+-                    let observes = translating(&core, || {
+-                        translator.kernel_observes_partition(function, &inputs, &budget, entries)
+-                    })
+-                    .map_err(Error::translation);
+-                    core.note_entries();
+-                    if observes? {
+-                        cache::keep_observer(&core, &variant_key);
++                // When a kernel writes an integer imageblock slice to a texture slot whose
++                // signedness is absent from AIR (`NeedsInput(StorageTextureFormat)`), supply a
++                // formatless `Sint` choice for the initial lowering and let dispatch select the
++                // `Uint` variant on demand if an unsigned texture is bound there.
++                let mut needs_storage_numeric =
++                    |error: &TranslationError, plain: &mut LoweringInputs| -> bool {
++                        let TranslationError::NeedsInput(RuntimeInput::StorageTextureFormat {
++                            slot,
++                        }) = *error
++                        else {
++                            return false;
++                        };
++                        if slot.stage != Stage::Kernel
++                            || slot.class != SlotClass::Texture
++                            || slot.index >= TEXTURE_SLOTS
++                            || plain.storage_images.contains_key(&slot)
++                        {
++                            return false;
++                        }
++                        plain
++                            .storage_images
++                            .insert(slot, formatless_numeric(SampledType::Sint));
++                        chosen_numeric[0] |= 1u128 << slot.index;
++                        true
++                    };
++                loop {
++                    let source = (function, plain.clone());
++                    let inputs = plain.kernel_variant(KernelVariant::PartialThreadgroups);
++                    // The partial-threadgroups variant: what the cache directory holds, else lowered
++                    // where the kernel does not observe its partition; where the translator answers
++                    // that it observes it, it is lowered below, before the plain module the state
++                    // keeps beside it. The translator's refusal of the variant
++                    // (emulated simdgroups, a vote word its workgroup memory cannot hold) is kept like
++                    // a lowering, and so is its answer that the kernel observes it, which a device on
++                    // the directory then reads in place of asking.
++                    let variant_key = *translator.function_compile_key(function, &inputs).digest();
++                    let variant = if let Some(why) = core.caches.refused(&variant_key) {
++                        core.counters.count(Metric::TranslationsLoaded);
++                        Found::Refused(why)
++                    } else if let Some(kept) = kept(&core, function, &inputs) {
++                        Found::Lowered(kept)
++                    } else if core.caches.observed(&variant_key) {
+                         Found::Unlowered
+                     } else {
+-                        match lower(&inputs) {
+-                            Ok(variant) => Found::Lowered(variant),
+-                            Err(TranslationError::Unsupported(refused))
+-                                if refused.feature == Feature::PartialThreadgroups =>
+-                            {
+-                                let why = VariantRefusal::of(&refused);
+-                                cache::keep_refusal(&core, &variant_key, why);
+-                                Found::Refused(why)
++                        let observes = translating(&core, || {
++                            translator.kernel_observes_partition(function, &inputs, &budget, entries)
++                        })
++                        .map_err(Error::translation);
++                        core.note_entries();
++                        if observes? {
++                            cache::keep_observer(&core, &variant_key);
++                            Found::Unlowered
++                        } else {
++                            match lower(&inputs) {
++                                Ok(variant) => Found::Lowered(variant),
++                                Err(ref error) if needs_storage_numeric(error, &mut plain) => {
++                                    continue;
++                                }
++                                Err(TranslationError::Unsupported(refused))
++                                    if refused.feature == Feature::PartialThreadgroups =>
++                                {
++                                    let why = VariantRefusal::of(&refused);
++                                    cache::keep_refusal(&core, &variant_key, why);
++                                    Found::Refused(why)
++                                }
++                                Err(error) => return Err(Error::translation(error)),
+                             }
+-                            Err(error) => return Err(Error::translation(error)),
+                         }
+-                    }
+-                };
+-                match variant {
+-                    // A kernel that does not observe its partition runs its variant alone: in
+-                    // tiles where the variant states them, else at its own size.
+-                    Found::Lowered(variant) if !variant.observes_threadgroup_partition() => {
+-                        let image_only = variant.is_image_only();
+-                        let imageblock = declares_imageblock(descriptor, &variant, &budget);
+-                        let pipeline = compiled(variant).map_err(Error::translation)?;
+-                        let partial = (!grid_tiles(&pipeline)).then_some(Partial::Absent);
+-                        let answers = Answers::of(&pipeline, imageblock);
+-                        let (whole, notes) = made(&core, pipeline, required)?;
+-                        (whole, notes, partial, image_only, Some(source), answers)
+-                    }
+-                    // The kernel observes its partition, or its variant is refused: the plain
+-                    // module, which its whole grids, threadgroup dispatches and indirect
+-                    // dispatches run, and the variant beside it for the grids that need it.
+-                    variant => {
+-                        let mut variant =
+-                            link_variant(&core, descriptor, function, &inputs, variant)
+-                                .map_or_else(
+-                                    |lowered| lowered,
+-                                    |(_, pipeline)| made_variant(&core, pipeline, required),
+-                                );
+-                        let plain = (|| {
+-                            let plain = lower(&plain).map_err(Error::translation)?;
+-                            let imageblock = declares_imageblock(descriptor, &plain, &budget);
+-                            let plain = compiled(plain).map_err(Error::translation)?;
+-                            let answers = Answers::of(&plain, imageblock);
+-                            Ok::<_, Error>((made(&core, plain, required)?, answers))
+-                        })();
+-                        let ((whole, notes), answers) = match plain {
+-                            Ok(plain) => plain,
+-                            Err(error) => {
+-                                variant.release(&core);
+-                                return Err(error);
++                    };
++                    match variant {
++                        // A kernel that does not observe its partition runs its variant alone: in
++                        // tiles where the variant states them, else at its own size.
++                        Found::Lowered(variant) if !variant.observes_threadgroup_partition() => {
++                            let image_only = variant.is_image_only();
++                            let imageblock = declares_imageblock(descriptor, &variant, &budget);
++                            let pipeline = compiled(variant).map_err(Error::translation)?;
++                            let partial = (!grid_tiles(&pipeline)).then_some(Partial::Absent);
++                            let answers = Answers::of(&pipeline, imageblock);
++                            let (whole, notes) = made(&core, pipeline, required)?;
++                            break (whole, notes, partial, image_only, Some(source), answers);
++                        }
++                        // The kernel observes its partition, or its variant is refused: the plain
++                        // module, which its whole grids, threadgroup dispatches and indirect
++                        // dispatches run, and the variant beside it for the grids that need it.
++                        variant => {
++                            let mut variant =
++                                link_variant(&core, descriptor, function, &inputs, variant)
++                                    .map_or_else(
++                                        |lowered| lowered,
++                                        |(_, pipeline)| made_variant(&core, pipeline, required),
++                                    );
++                            if let Lowered::Translation(ref error) = variant {
++                                if needs_storage_numeric(error, &mut plain) {
++                                    variant.release(&core);
++                                    continue;
++                                }
+                             }
+-                        };
+-                        let variant = beside(&core, variant, &whole.interface);
+-                        let partial = Some(Partial::Beside(Box::new(variant)));
+-                        (whole, notes, partial, false, Some(source), answers)
++                            let plain_lowered = match lower(&plain) {
++                                Ok(lowered) => lowered,
++                                Err(ref error) if needs_storage_numeric(error, &mut plain) => {
++                                    variant.release(&core);
++                                    continue;
++                                }
++                                Err(error) => {
++                                    variant.release(&core);
++                                    return Err(Error::translation(error));
++                                }
++                            };
++                            let plain_res = (|| {
++                                let imageblock =
++                                    declares_imageblock(descriptor, &plain_lowered, &budget);
++                                let plain_pipe =
++                                    compiled(plain_lowered).map_err(Error::translation)?;
++                                let answers = Answers::of(&plain_pipe, imageblock);
++                                Ok::<_, Error>((made(&core, plain_pipe, required)?, answers))
++                            })();
++                            let ((whole, notes), answers) = match plain_res {
++                                Ok(plain) => plain,
++                                Err(error) => {
++                                    variant.release(&core);
++                                    return Err(error);
++                                }
++                            };
++                            let variant = beside(&core, variant, &whole.interface);
++                            let partial = Some(Partial::Beside(Box::new(variant)));
++                            break (whole, notes, partial, false, Some(source), answers);
++                        }
+                     }
+                 }
+             }
+@@ -1479,6 +1560,7 @@ impl Compiled {
+             ..answers
+         };
+         let mut compiled = Compiled::new(core, whole, form, emulated, (notes, answers));
++        compiled.storage_numeric = chosen_numeric;
+         // The partial-threadgroups variant on emulated SIMD groups, of an observing kernel whose
+         // partial-threadgroups variant runs only whole SIMD groups: lowered at its first need,
+         // not here ([`Compiled::emulated_partial`]).
+@@ -1600,6 +1682,7 @@ impl Compiled {
+             linked: LinkedFunctions::new(),
+             main: None,
+             ragged: None,
++            storage_numeric: [0; 2],
+             emulated_partial: None,
+         }
+     }
+@@ -1875,6 +1958,7 @@ pub(crate) fn interface(
+     let mut imageblock = None;
+     let mut own = OwnMemory::Static(pipeline.metal_info.static_threadgroup_memory_length);
+     let mut open_cl_mode = false;
++    let mut storage_numeric = 0u128;
+     for dependency in &pipeline.dependencies {
+         match dependency.fact {
+             RuntimeFact::LocalSizeConstraint { multiple } => multiples.push(multiple),
+@@ -1925,6 +2009,14 @@ pub(crate) fn interface(
+             // the device reads; OpenCL mode decides which textures a dispatch takes.
+             RuntimeFact::CallStackDepth { .. } => {}
+             RuntimeFact::OpenClMode => open_cl_mode = true,
++            RuntimeFact::StorageTextureNumericType {
++                slot:
++                    SlotRef {
++                        stage: Stage::Kernel,
++                        class: SlotClass::Texture,
++                        index,
++                    },
++            } if index < TEXTURE_SLOTS => storage_numeric |= 1u128 << index,
+             // `RuntimeFact` is non-exhaustive: a fact this match does not name is one the encoder
+             // does not supply, and the refusal names it.
+             fact => {
+@@ -2184,6 +2276,7 @@ pub(crate) fn interface(
+         storage_reads,
+         open_cl_mode,
+         formatless,
++        storage_numeric,
+         numbered,
+         constexprs,
+         reads_unbound: translated.reads_unbound_resources,
+@@ -2743,6 +2836,7 @@ impl PipelineInner {
+     pub(crate) fn variant(
+         &self,
+         twins: [u128; 2],
++        storage_numeric: [u128; 2],
+         words: u32,
+         chroma: Chroma,
+     ) -> Option<Result<Arc<Compiled>, Error>> {
+@@ -2750,6 +2844,7 @@ impl PipelineInner {
+         let (descriptor, key) = self.source.as_ref()?;
+         let key = KernelKey {
+             srgb: twins,
++            storage_numeric,
+             words: u64::from(words),
+             chroma,
+             ..key.clone()
+@@ -2765,7 +2860,7 @@ impl PipelineInner {
+             core.counters.count(Metric::TwoPlaneContents);
+         }
+         let made =
+-            Compiled::of(core, descriptor, (twins, words, chroma)).and_then(
++            Compiled::of(core, descriptor, (twins, storage_numeric, words, chroma)).and_then(
+                 |compiled| match covers(&self.compiled.whole.interface, &compiled.whole.interface) {
+                     true => Ok(core.kernels.keep(key, Arc::new(compiled), &core.counters)),
+                     false => Err(gap(KernelInputKind::ConstexprSampler)),
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index f7336aa..fafefff 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -1214,6 +1214,7 @@ impl crate::Device {
+             pipeline: core.translator.queried_render_descriptor_key(descriptor),
+             required: None,
+             srgb,
++            storage_numeric: [0; 2],
+             words,
+             arrays,
+             chroma,
+diff --git a/crates/metal2vulkan-runtime/src/tests/kernel_map.rs b/crates/metal2vulkan-runtime/src/tests/kernel_map.rs
+index 94261c1..7d4beae 100644
+--- a/crates/metal2vulkan-runtime/src/tests/kernel_map.rs
++++ b/crates/metal2vulkan-runtime/src/tests/kernel_map.rs
+@@ -197,6 +197,7 @@ mod on_device {
+                 pipeline: core.translator.compute_pipeline_key(descriptor),
+                 required: descriptor.required_threads_per_threadgroup,
+                 srgb: [0; 2],
++                storage_numeric: [0; 2],
+                 words: 0,
+                 arrays: 0,
+                 chroma: crate::kernel_map::Chroma::default(),
+diff --git a/crates/metal2vulkan/src/lower/dispatch.rs b/crates/metal2vulkan/src/lower/dispatch.rs
+index 28d9806..a6258cc 100644
+--- a/crates/metal2vulkan/src/lower/dispatch.rs
++++ b/crates/metal2vulkan/src/lower/dispatch.rs
+@@ -538,6 +538,10 @@ pub struct DispatchPlan {
+     /// A kernel whose private arena lives in device memory (`memory::plan::ArenaLayout::device`):
+     /// each invocation reaches its slot by its index in its dispatch ([`KernelDecl::arena_slot`]).
+     pub private_arena: bool,
++    /// A kernel whose emulated simdgroup scratch spilled into the device-memory private arena
++    /// (`simd::SimdPlan::device_scratch`): each lane reaches the workgroup's slice by workgroup
++    /// index ([`KernelDecl::arena_workgroup_base`]).
++    pub simd_scratch_arena: bool,
+     /// An object or mesh function: its workgroup is its pipeline's stated maximum `(sx, sy, sz)`,
+     /// made once at the pipeline's creation, and Metal's threadgroup of each draw is always the
+     /// region's nominal size `L` within it (the module docs' threadgroups at the stated maximum).
+@@ -728,6 +732,7 @@ pub fn plan_kernel(cx: &mut SelectCx<'_>, tier: Tier) -> Result<DispatchPlan, Er
+         pinned_subgroup_size,
+         deep,
+         private_arena: cx.memory.priv_arena.device,
++        simd_scratch_arena: cx.families.simd.device_scratch.is_some(),
+         at_max: matches!(
+             cx.stage,
+             crate::pipeline::sym::Stage::Object | crate::pipeline::sym::Stage::Mesh
+@@ -762,6 +767,9 @@ pub fn emit_entry(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>) -> BResult<
+     if plan.private_arena {
+         cx.arena_slot(fb)?;
+     }
++    if plan.simd_scratch_arena {
++        cx.simd_scratch_base(fb)?;
++    }
+     // A flat grid's invocation past the grid's last thread returns before the body. Its position
+     // is derived here once, with the test, and is the `thread_position_in_grid` every parameter
+     // reads: a second derivation would repeat the divisions in a construct of its own, which the
+@@ -1082,8 +1090,9 @@ impl Needs {
+         .any(has)
+             || (local_pos && (dp.local_size == LocalSizeForm::Flat || dp.tile))
+             || partial;
+-        // A private arena in device memory counts its slot from the workgroup's position.
+-        let arena = dp.private_arena;
++        // A private arena (or spilled simdgroup scratch) in device memory counts its slot from
++        // the workgroup's position.
++        let arena = dp.private_arena || dp.simd_scratch_arena;
+         Needs {
+             lin,
+             local_pos,
+@@ -1364,6 +1373,40 @@ impl KernelDecl {
+         })
+     }
+ 
++    /// The device address (a `u64`) of the workgroup's first invocation's slot of `slot_bytes` in
++    /// the private arena at `arena` (`PushField::PrivateArenaAddress`):
++    /// `arena + ((wz · ny + wy) · nx + wx) · n · slot_bytes`, `n` the workgroup's invocations.
++    pub(crate) fn arena_workgroup_base(
++        &self,
++        fb: &mut FunctionBuilder<'_>,
++        arena: SValue,
++        slot_bytes: u32,
++    ) -> BResult<SValue> {
++        let wg = self.load(fb, self.workgroup_id)?;
++        let groups = self.load(fb, self.num_workgroups)?;
++        let size = fb.module().const_value(self.workgroup)?;
++        let n = Self::volume(fb, size)?;
++        let [wx, wy, wz] = [0, 1, 2].map(|i| fb.composite_extract(wg, &[i]));
++        let [nx, ny] = [0, 1].map(|i| fb.composite_extract(groups, &[i]));
++        let group = fb.binary(BinOp::IMul, wz?, ny?)?;
++        let group = fb.binary(BinOp::IAdd, group, wy?)?;
++        let group = fb.binary(BinOp::IMul, group, nx?)?;
++        let group = fb.binary(BinOp::IAdd, group, wx?)?;
++        let first = fb.binary(BinOp::IMul, group, n)?;
++        let u64_ = fb.module().ty(Type::Int {
++            width: 64,
++            signed: false,
++        })?;
++        let at = fb.convert(ConvOp::UConvert, first, u64_)?;
++        let bytes = fb.module().constant(Constant::Scalar {
++            ty: u64_,
++            bits: ConstBits(u64::from(slot_bytes)),
++        })?;
++        let bytes = fb.module().const_value(bytes)?;
++        let offset = fb.binary(BinOp::IMul, at, bytes)?;
++        fb.binary(BinOp::IAdd, arena, offset)
++    }
++
+     /// The device address (a `u64`) of the invocation's slot of `slot_bytes` in the private
+     /// arena at `arena` (`PushField::PrivateArenaAddress`): `arena + i · slot_bytes` for its index
+     /// in its dispatch `i = ((wz · ny + wy) · nx + wx) · n + LocalInvocationIndex`, `n` the
+diff --git a/crates/metal2vulkan/src/lower/dispatch/tests.rs b/crates/metal2vulkan/src/lower/dispatch/tests.rs
+index d98f312..8a58c7a 100644
+--- a/crates/metal2vulkan/src/lower/dispatch/tests.rs
++++ b/crates/metal2vulkan/src/lower/dispatch/tests.rs
+@@ -39,6 +39,7 @@ fn plan(form: LocalSizeForm, multi_region: bool) -> DispatchPlan {
+         pinned_subgroup_size: None,
+         deep: false,
+         private_arena: false,
++        simd_scratch_arena: false,
+         at_max: false,
+     }
+ }
+diff --git a/crates/metal2vulkan/src/lower/emit.rs b/crates/metal2vulkan/src/lower/emit.rs
+index 1b61a62..4742bad 100644
+--- a/crates/metal2vulkan/src/lower/emit.rs
++++ b/crates/metal2vulkan/src/lower/emit.rs
+@@ -243,6 +243,9 @@ enum Invariant {
+     /// A kernel's slot of the runtime's private arena, placed as a pointer to its words
+     /// ([`EmitCx::arena_slot`]), in the function's first block.
+     ArenaSlot,
++    /// A workgroup's first invocation's slot of the runtime's private arena, placed as a pointer
++    /// to its words ([`EmitCx::simd_scratch_base`]), in the function's first block.
++    SimdScratchBase,
+     /// An indexed capture form's raw index (`stage_io::read_captured_index`), read at entry
+     /// (`stage_io::emit_draw_entry`): the index buffer is read-only to the draw.
+     CapturedIndex,
+@@ -467,6 +470,41 @@ impl<'a> EmitCx<'a> {
+         Ok(v)
+     }
+ 
++    /// The workgroup's slice of the runtime's private arena for spilled emulated simdgroup
++    /// scratch, placed once in the entry block as a `PhysicalStorageBuffer` pointer to a runtime
++    /// array of `u32` words starting at lane 0's slot.
++    pub(crate) fn simd_scratch_base(&mut self, fb: &mut FunctionBuilder<'_>) -> BResult<SValue> {
++        if let Some(v) = self.recall(fb, Invariant::SimdScratchBase) {
++            return Ok(v);
++        }
++        let slot_bytes = self.plan.facts.iter().find_map(|f| match *f {
++            RuntimeFact::PrivateArena { slot_bytes } => Some(slot_bytes),
++            _ => None,
++        });
++        let Some(slot_bytes) = slot_bytes else {
++            return Err(self.fail("spilled simdgroup scratch without its private arena slot bytes"));
++        };
++        let decl: &Declared = self.decl;
++        let Some(kernel) = decl.families.dispatch.kernel.as_ref() else {
++            return Err(self.fail("spilled simdgroup scratch without its kernel"));
++        };
++        let v = fb.in_entry_block(|fb| {
++            let arena = self.push_field(fb, PushField::PrivateArenaAddress)?;
++            let base = kernel.arena_workgroup_base(fb, arena, slot_bytes)?;
++            let u32_ = fb.module().ty(Type::Int {
++                width: 32,
++                signed: false,
++            })?;
++            let words = fb.module().ty(Type::RuntimeArray {
++                elem: u32_,
++                stride: Some(4),
++            })?;
++            fb.device_place(base, words)
++        })?;
++        self.remember_at_entry(fb, Invariant::SimdScratchBase, v);
++        Ok(v)
++    }
++
+     /// An indexed capture form's raw index, read once where it dominates:
+     /// `stage_io::emit_draw_entry` reads it in the function's first block, which dominates every block of the function, the
+     /// merge of the restart test it then closes included.
+diff --git a/crates/metal2vulkan/src/lower/select.rs b/crates/metal2vulkan/src/lower/select.rs
+index cd96cff..721bd77 100644
+--- a/crates/metal2vulkan/src/lower/select.rs
++++ b/crates/metal2vulkan/src/lower/select.rs
+@@ -1563,7 +1563,7 @@ fn finish(
+     }
+ 
+     stage_io::finish_merged(&mut cx)?;
+-    let placement = push::place(stage, push::base(&cx), p.push_window(), &cx.push);
++    let mut placement = push::place(stage, push::base(&cx), p.push_window(), &cx.push);
+     access::accept_placement(&cx, &placement)?;
+     // On the floor every stage that pushes more than one short field ends with its tail, a hole
+     // above the others, so every load a driver widens from them stays inside its upload.
+@@ -1617,10 +1617,20 @@ fn finish(
+             &sel.strategy,
+             &mut sel.cross,
+             uniformity.as_ref(),
++            !widest,
+             m,
+         ) {
+             // The emulated tier's exchange carries its own active flags.
+-            Ok(()) => cx.families.simd.partly_live.clear(),
++            Ok(()) => {
++                cx.families.simd.partly_live.clear();
++                if cx.families.simd.device_scratch.is_some() {
++                    placement = push::place(stage, push::base(&cx), p.push_window(), &cx.push);
++                    access::accept_placement(&cx, &placement)?;
++                    push::check_floor(&placement, p.push_window()).map_err(|detail| {
++                        Error::Internal(InternalError::new(InternalKind::Invariant, detail))
++                    })?;
++                }
++            }
+             // A kernel the emulated tier refuses, which changed nothing, keeps its `Direct` tier
+             // where only the widest mode chose emulation.
+             Err(Error::Unsupported(_)) if widest => tier = Tier::Direct,
+@@ -1684,10 +1694,14 @@ fn finish(
+ /// yet: anything but a texture's presence, its format's missing alpha and its border texels,
+ /// which its resource ID holds.
+ fn identity_unsourced(f: &RuntimeFact) -> bool {
+-    matches!(
+-        f,
+-        RuntimeFact::ImageViewShape { .. } | RuntimeFact::StorageTextureNumericType { .. }
+-    )
++    match f {
++        RuntimeFact::ImageViewShape { .. } => true,
++        RuntimeFact::StorageTextureNumericType { slot } => {
++            !(slot.stage == Stage::Kernel
++                && slot.class == crate::pipeline::sym::SlotClass::Texture)
++        }
++        _ => false,
++    }
+ }
+ 
+ /// Under the identity domains on profile `p`, the plans lowered so far: a kernel, a vertex or a
+diff --git a/crates/metal2vulkan/src/lower/simd/mod.rs b/crates/metal2vulkan/src/lower/simd/mod.rs
+index 9ce2d15..0e88cd4 100644
+--- a/crates/metal2vulkan/src/lower/simd/mod.rs
++++ b/crates/metal2vulkan/src/lower/simd/mod.rs
+@@ -360,6 +360,12 @@ pub struct SimdPlan {
+     /// In the `Emulated` tier, the words each lane publishes to the scratch in the widest
+     /// exchange of the function; 0 when no operation exchanges values.
+     pub exchange_words: u32,
++    /// When `Tier::Emulated` spills its per-lane scratch to the kernel's device-memory private
++    /// arena (`PushField::PrivateArenaAddress`, `RuntimeFact::PrivateArena`) because the kernel's
++    /// static threadgroup memory already fills `maxComputeSharedMemorySize`: `(word_offset,
++    /// slot_words)` inside each lane's slot in the private arena. `None` when scratch lives in
++    /// `Workgroup` memory.
++    pub device_scratch: Option<(u32, u32)>,
+     /// The predicated walk of a kernel with a synchronization outside workgroup-uniform control
+     /// flow: an emulated site or threadgroup barrier in the `Emulated` tier, a workgroup barrier in
+     /// every other tier.
+@@ -704,7 +710,12 @@ pub fn declare(
+         return Ok(Declared {
+             lane: Some(lane),
+             size: None,
+-            emu: Some(workgroup::declare(mb, plan.stage, simd.exchange_words)?),
++            emu: Some(workgroup::declare(
++                mb,
++                plan.stage,
++                simd.exchange_words,
++                simd.device_scratch.is_some(),
++            )?),
+             vote: None,
+         });
+     }
+diff --git a/crates/metal2vulkan/src/lower/simd/workgroup.rs b/crates/metal2vulkan/src/lower/simd/workgroup.rs
+index e479e6c..392944d 100644
+--- a/crates/metal2vulkan/src/lower/simd/workgroup.rs
++++ b/crates/metal2vulkan/src/lower/simd/workgroup.rs
+@@ -226,6 +226,7 @@ pub fn check(
+     strategy: &[Option<Strategy>],
+     cross: &mut Vec<(ValueId, DemoteTy)>,
+     given: Option<&Uniformity>,
++    allow_device_spill: bool,
+     m: &mut Meter,
+ ) -> Result<(), Error> {
+     // Metal moves no 64-bit value between lanes, and AIR has no `double` group operation, so no
+@@ -297,6 +298,7 @@ pub fn check(
+     if predication.is_some() {
+         words = words.max(1);
+     }
++    let mut device_scratch = None;
+     let fact = if words == 0 {
+         None
+     } else {
+@@ -304,12 +306,55 @@ pub fn check(
+         // The arena the module declares (`access::local::use_arena` checked its static part) and
+         // its typed threadgroup objects.
+         let arena = crate::lower::access::local::static_workgroup_bytes(cx);
+-        let required = arena_bytes(arena, 0).saturating_add(per_simdgroup);
+-        crate::lower::mesh::workgroup_limit(cx).check(required)?;
+-        Some(RuntimeFact::SimdgroupEmulation {
+-            bytes_per_simdgroup: u32::try_from(per_simdgroup).unwrap_or(u32::MAX),
+-            arena,
+-        })
++        let static_bytes = arena_bytes(arena, 0);
++        let required = static_bytes.saturating_add(per_simdgroup);
++        let limit = crate::lower::mesh::workgroup_limit(cx);
++        if limit.check(required).is_err() {
++            // When the kernel's own threadgroup memory fits in `maxComputeSharedMemorySize` and
++            // only the emulated simdgroup scratch overflows it (e.g. a 32 KiB static arena on a
++            // 16-wide subgroup GPU), spill the per-lane exchange scratch into the kernel's
++            // device-memory private arena (`PushField::PrivateArenaAddress`).
++            let can_spill = allow_device_spill
++                && cx.stage == Stage::Kernel
++                && !crate::lower::access::tile::is_tile(cx)
++                && cx
++                    .profile
++                    .fields()
++                    .enabled
++                    .features
++                    .contains(&crate::device::requirements::VkFeature::BufferDeviceAddress)
++                && limit.check(static_bytes).is_ok();
++            if can_spill {
++                let existing = cx.facts.iter().find_map(|f| match *f {
++                    RuntimeFact::PrivateArena { slot_bytes } => Some(slot_bytes),
++                    _ => None,
++                });
++                let priv_bytes = u64::from(existing.unwrap_or(0));
++                let scratch_bytes = 4 * u64::from(words);
++                let total = priv_bytes
++                    .saturating_add(scratch_bytes)
++                    .next_multiple_of(16);
++                let slot_bytes = u32::try_from(total)
++                    .map_err(|_| Error::LimitExceeded(crate::error::Limit::PrivateArenaBytes))?;
++                if let Some(old) = existing {
++                    cx.facts
++                        .remove(&RuntimeFact::PrivateArena { slot_bytes: old });
++                }
++                cx.facts.insert(RuntimeFact::PrivateArena { slot_bytes });
++                cx.push
++                    .insert(crate::pipeline::sym::PushField::PrivateArenaAddress);
++                device_scratch = Some((existing.unwrap_or(0) / 4, slot_bytes / 4));
++                None
++            } else {
++                limit.check(required)?;
++                unreachable!()
++            }
++        } else {
++            Some(RuntimeFact::SimdgroupEmulation {
++                bytes_per_simdgroup: u32::try_from(per_simdgroup).unwrap_or(u32::MAX),
++                arena,
++            })
++        }
+     };
+     if let Some(extra) = demoted {
+         divergent::demote(cross, extra);
+@@ -320,6 +365,7 @@ pub fn check(
+         cx.families.simd.reentry = None;
+     }
+     cx.families.simd.exchange_words = words;
++    cx.families.simd.device_scratch = device_scratch;
+     cx.families.simd.predication = predication;
+     if let Some(fact) = fact {
+         cx.facts.insert(fact);
+@@ -389,7 +435,12 @@ fn konst(mb: &mut ModuleBuilder, v: u32) -> BResult<ConstId> {
+ /// word with no slot arithmetic, and the condition `1 < N` its barriers run under. The
+ /// local-size constants are the dispatch family's for the `stage` (`SpecKey::dispatch_keys`,
+ /// default 1).
+-pub fn declare(mb: &mut ModuleBuilder, stage: Stage, words: u32) -> BResult<Declared> {
++pub fn declare(
++    mb: &mut ModuleBuilder,
++    stage: Stage,
++    words: u32,
++    device_scratch: bool,
++) -> BResult<Declared> {
+     let u32_ = u32_ty(mb)?;
+     let [sx, sy, sz] = SpecKey::dispatch_keys(stage)
+         .local
+@@ -406,6 +457,13 @@ pub fn declare(mb: &mut ModuleBuilder, stage: Stage, words: u32) -> BResult<Decl
+     let one = konst(mb, 1)?;
+     let bool_ = mb.ty(Type::Bool)?;
+     let several = Some(mb.spec_op(SpecOp::ULessThan, bool_, &[one, threads])?);
++    if device_scratch {
++        return Ok(Declared {
++            threads,
++            scratch: None,
++            several,
++        });
++    }
+     let up = konst(mb, SIMD_WIDTH - 1)?;
+     let mask = konst(mb, !(SIMD_WIDTH - 1))?;
+     let padded = mb.spec_op(SpecOp::IAdd, u32_, &[threads, up])?;
+@@ -441,6 +499,10 @@ pub struct Emu {
+     /// `N` are.
+     n: SValue,
+     scratch: Option<GlobalId>,
++    /// Device-memory scratch spilled into the kernel's private arena: `(wg_base_ptr, word_offset,
++    /// slot_words)`, where `wg_base_ptr` is a `PhysicalStorageBuffer` pointer to a runtime array
++    /// of `u32` at the workgroup's first invocation's slot.
++    device_scratch: Option<(SValue, u32, u32)>,
+     /// Words per lane.
+     stride: u32,
+     coherence: Coherence,
+@@ -473,14 +535,29 @@ pub(super) fn emu(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>) -> BResult<
+         Some(c) => Some(fb.module().const_value(c)?),
+         None => None,
+     };
+-    let flags = MemFlags {
+-        threadgroup: true,
+-        ..MemFlags::default()
++    let device_scratch = match cx.plan.families.simd.device_scratch {
++        Some((word_offset, slot_words)) => {
++            let base = cx.simd_scratch_base(fb)?;
++            Some((base, word_offset, slot_words))
++        }
++        None => None,
++    };
++    let flags = if device_scratch.is_some() {
++        MemFlags {
++            device: true,
++            ..MemFlags::default()
++        }
++    } else {
++        MemFlags {
++            threadgroup: true,
++            ..MemFlags::default()
++        }
+     };
+     Ok(Emu {
+         n,
+         several,
+         scratch: d.scratch,
++        device_scratch,
+         stride: cx.plan.families.simd.exchange_words,
+         coherence: memory_model::coherence(cx.plan),
+         sem: barrier::semantics(
+@@ -579,14 +656,40 @@ impl Emu {
+         guarded_barrier(fb, self.sem, self.several)
+     }
+ 
+-    /// A pointer to word `i` of lane `lane`'s slot: the slot's element `i` ([`declare`]).
+-    fn word_ptr(&self, fb: &mut FunctionBuilder<'_>, lane: SValue, i: u32) -> BResult<SValue> {
+-        let Some(g) = self.scratch else {
+-            return Err(dangling());
++    /// Memory access operands for a scratch word load or store: `Aligned(4)` is required for
++    /// `PhysicalStorageBuffer` accesses.
++    fn mem_access(&self, fb: &mut FunctionBuilder<'_>, store: bool) -> BResult<MemAccess> {
++        let base = if self.device_scratch.is_some() {
++            MemAccess {
++                aligned: Some(4),
++                ..MemAccess::default()
++            }
++        } else {
++            MemAccess::default()
+         };
++        self.coherence.access(fb, base, store)
++    }
++
++    /// A pointer to word `i` of lane `lane`'s slot: the slot's element `i` ([`declare`]), or
++    /// its word inside the workgroup's spilled device-memory private arena slice.
++    fn word_ptr(&self, fb: &mut FunctionBuilder<'_>, lane: SValue, i: u32) -> BResult<SValue> {
+         if i >= self.stride {
+             return Err(dangling());
+         }
++        if let Some((base, word_offset, slot_words)) = self.device_scratch {
++            let stride = k(fb, slot_words)?;
++            let lane_off = fb.binary(BinOp::IMul, lane, stride)?;
++            let word_idx = if word_offset + i == 0 {
++                lane_off
++            } else {
++                let off = k(fb, word_offset + i)?;
++                fb.binary(BinOp::IAdd, lane_off, off)?
++            };
++            return fb.access_chain(base, &[word_idx]);
++        }
++        let Some(g) = self.scratch else {
++            return Err(dangling());
++        };
+         let base = fb.module().global_value(g)?;
+         if self.stride == 1 {
+             fb.access_chain(base, &[lane])
+@@ -599,7 +702,7 @@ impl Emu {
+     /// Store the words of `vals` in order at the calling lane's slot from word 0 (no active
+     /// flag, no barrier).
+     fn put(&self, fb: &mut FunctionBuilder<'_>, lin: SValue, vals: &[SValue]) -> BResult<()> {
+-        let access = self.coherence.access(fb, MemAccess::default(), true)?;
++        let access = self.mem_access(fb, true)?;
+         let mut at = 0u32;
+         for v in vals {
+             for w in to_words(fb, *v)? {
+@@ -627,7 +730,7 @@ impl Emu {
+         conds: &[SValue],
+     ) -> BResult<Vec<SValue>> {
+         let lin = ln.l;
+-        let access = self.coherence.access(fb, MemAccess::default(), true)?;
++        let access = self.mem_access(fb, true)?;
+         let mut at = 0u32;
+         for v in vals {
+             for w in to_words(fb, *v)? {
+@@ -682,7 +785,7 @@ impl Emu {
+     ) -> BResult<Published> {
+         let mut layout = Vec::with_capacity(vals.len() + 1);
+         let mut at = 0u32;
+-        let access = self.coherence.access(fb, MemAccess::default(), true)?;
++        let access = self.mem_access(fb, true)?;
+         let flag = self.active.map(|a| (vals.len(), a));
+         for v in vals.iter().copied().chain(flag.map(|(_, a)| a)) {
+             let v = &v;
+@@ -768,7 +871,7 @@ impl Emu {
+         first: u32,
+         ty: TypeId,
+     ) -> BResult<SValue> {
+-        let access = self.coherence.access(fb, MemAccess::default(), false)?;
++        let access = self.mem_access(fb, false)?;
+         let count = word_count(fb, ty)?;
+         let mut words = Vec::with_capacity(count as usize);
+         for j in 0..count {
+diff --git a/crates/metal2vulkan/src/tests/engine_imageblock.rs b/crates/metal2vulkan/src/tests/engine_imageblock.rs
+index 15f8304..234f1a6 100644
+--- a/crates/metal2vulkan/src/tests/engine_imageblock.rs
++++ b/crates/metal2vulkan/src/tests/engine_imageblock.rs
+@@ -1146,3 +1146,118 @@ fn a_cell_holds_the_widest_access_through_its_pointer() {
+     }
+     assert!(ran > 0);
+ }
++
++/// An integer imageblock slice write (`air.write_imageblock_slice_to_texture_2d.i16.i16`, like
++/// `rwppCornerResponseShort`) asks for `NeedsInput(StorageTextureFormat { slot })` without a
++/// choice, and compiles cleanly under the identity domains with a formatless `Sint` or `Uint`
++/// `StorageImageChoice`, emitting `RuntimeFact::StorageTextureNumericType` and valid SPIR-V.
++#[test]
++fn integer_slice_write_admits_formatless_sint_and_uint_on_identity_domains() {
++    use crate::error::{Error, RuntimeInput};
++    use crate::pipeline::facts::RuntimeFact;
++    use crate::pipeline::lower_inputs::{LoweringInputs, StorageImageChoice, StorageImageClass};
++    use crate::pipeline::sym::{SampledType, SlotClass, SlotRef, Stage};
++    let ir = r#"%"struct.metal::_imageblock_base" = type { ptr addrspace(4) }
++
++define void @short_slice(%"struct.metal::_imageblock_base" %block, ptr addrspace(1) %out, <2 x i16> %lid) {
++entry:
++  %cell = call ptr addrspace(4) @air.imageblock_data(<2 x i16> %lid, i32 0, i16 0)
++  %x = extractelement <2 x i16> %lid, i64 0
++  store i16 %x, ptr addrspace(4) %cell, align 2
++  call void @air.wg.barrier(i32 8, i32 1)
++  %first = call ptr addrspace(4) @air.imageblock_data(<2 x i16> zeroinitializer, i32 0, i16 0)
++  call void @air.write_imageblock_slice_to_texture_2d.i16.i16(ptr addrspace(1) %out, ptr addrspace(4) %first, i1 false, <2 x i16> zeroinitializer, <2 x i16> undef, <2 x i16> zeroinitializer, i16 0, i1 false, i32 2)
++  ret void
++}
++
++declare ptr addrspace(4) @air.imageblock_data(<2 x i16>, i32, i16)
++declare void @air.wg.barrier(i32, i32)
++declare void @air.write_imageblock_slice_to_texture_2d.i16.i16(ptr addrspace(1), ptr addrspace(4), i1, <2 x i16>, <2 x i16>, <2 x i16>, i16, i1, i32)
++
++!air.kernel = !{!0}
++!0 = !{ptr @short_slice, !1, !2}
++!1 = !{}
++!2 = !{!3, !5, !6}
++!3 = !{i32 0, !"air.imageblock", !"explicit", !"air.imageblock_data_size", i32 2, !"air.struct_type_info", !4, !"air.arg_type_align_size", i32 2, !"air.arg_type_name", !"imageblock<Cell, layout_explicit>", !"air.arg_name", !"block"}
++!4 = !{i32 0, i32 2, i32 0, !"short", !"v"}
++!5 = !{i32 1, !"air.texture", !"air.location_index", i32 1, i32 1, !"air.write", !"air.arg_type_name", !"texture2d<short, write>", !"air.arg_name", !"out"}
++!6 = !{i32 2, !"air.thread_position_in_threadgroup", !"air.arg_type_name", !"ushort2", !"air.arg_name", !"lid"}
++"#;
++    let Some(bc) = assemble_text("short-slice", ir) else {
++        return;
++    };
++    let slot = SlotRef {
++        stage: Stage::Kernel,
++        class: SlotClass::Texture,
++        index: 1,
++    };
++    let desc = crate::pipeline::testing::description("lavapipe").expect("desc");
++    let dev = crate::device::Device::from_queries(desc).expect("device");
++    let lib = crate::library::Library::from_air(&bc).expect("library");
++    let func = lib.function("short_slice").expect("func");
++    let fd = crate::pipeline::FunctionDescriptor::new(func);
++    // Without storage_images input, translator asks for StorageTextureFormat on Kernel Texture 1.
++    let err = dev
++        .compile_function(
++            &fd,
++            &LoweringInputs::default(),
++            &crate::budget::Budget::standard(),
++        )
++        .unwrap_err();
++    assert_eq!(
++        err,
++        Error::NeedsInput(RuntimeInput::StorageTextureFormat { slot })
++    );
++    // With formatless Sint or Uint choice, compiles cleanly under identity domains and passes spirv-val.
++    for numeric in [SampledType::Sint, SampledType::Uint] {
++        let mut inputs = LoweringInputs::default();
++        let mut choice =
++            StorageImageChoice::new(crate::vk::Format::UNDEFINED, StorageImageClass::Identity);
++        choice.numeric = Some(numeric);
++        inputs.storage_images.insert(slot, choice);
++        let compiled = dev
++            .compile_function(&fd, &inputs, &crate::budget::Budget::standard())
++            .unwrap_or_else(|e| panic!("{numeric:?}: {e}"));
++        assert!(compiled
++            .artifact()
++            .facts
++            .contains(&RuntimeFact::StorageTextureNumericType { slot }));
++        let desc = crate::pipeline::ComputePipelineDescriptor::new(
++            crate::pipeline::StageSource::Compiled(compiled),
++        );
++        let pipe = dev
++            .compile_compute_pipeline(&desc, &crate::budget::Budget::standard())
++            .unwrap_or_else(|e| panic!("pipeline {numeric:?}: {e}"));
++        let spirv_bytes: Vec<u8> = pipe
++            .stage
++            .spirv
++            .iter()
++            .flat_map(|w| w.to_le_bytes())
++            .collect();
++        if let Ok(mut child) = std::process::Command::new("spirv-val")
++            .args([
++                "--target-env",
++                "vulkan1.2",
++                "--scalar-block-layout",
++                "--uniform-buffer-standard-layout",
++                "--workgroup-scalar-block-layout",
++                "--allow-localsizeid",
++                "-",
++            ])
++            .stdin(std::process::Stdio::piped())
++            .stdout(std::process::Stdio::piped())
++            .stderr(std::process::Stdio::piped())
++            .spawn()
++        {
++            use std::io::Write;
++            child.stdin.take().unwrap().write_all(&spirv_bytes).unwrap();
++            let out = child.wait_with_output().unwrap();
++            assert!(
++                out.status.success(),
++                "spirv-val failed on {numeric:?} integer slice write:\n{}\n{}",
++                String::from_utf8_lossy(&out.stdout),
++                String::from_utf8_lossy(&out.stderr)
++            );
++        }
++    }
++}
+diff --git a/crates/metal2vulkan/src/tests/engine_simd_emulated.rs b/crates/metal2vulkan/src/tests/engine_simd_emulated.rs
+index 4256618..0217d5b 100644
+--- a/crates/metal2vulkan/src/tests/engine_simd_emulated.rs
++++ b/crates/metal2vulkan/src/tests/engine_simd_emulated.rs
+@@ -1473,7 +1473,9 @@ fn a_divergent_matrix_multiply_add_compiles_on_every_emulating_profile() {
+ /// `barrier_k` with its threadgroup array resized to `words` words and its stored value moved
+ /// through a `simd_shuffle_xor`, so the kernel exchanges one word per lane beside its arena.
+ fn arena_kernel(words: u32) -> Option<Vec<u8>> {
+-    let text = std::fs::read_to_string(engine_dir().join("simd_uniform.ll")).expect("read");
++    let text = std::fs::read_to_string(engine_dir().join("simd_uniform.ll"))
++        .expect("read")
++        .replace("\r\n", "\n");
+     let text = text.replace("[128 x i32]", &format!("[{words} x i32]"));
+     let text = text.replacen(
+         "  %6 = mul i32 %1, 3\n",
+@@ -1503,28 +1505,188 @@ fn the_static_length_is_rounded_up_to_16_bytes_as_metal_reports_it() {
+ }
+ 
+ /// The scratch takes 128 bytes per simdgroup and word beside the kernel's threadgroup memory. A
+-/// kernel whose arena leaves less than one simdgroup's scratch is refused at compile time;
+-/// otherwise the pipeline reports the threads whose scratch fits as its maximum and its own
+-/// threadgroup memory as its static length, as Metal reports it.
++/// kernel whose own static arena fills `maxComputeSharedMemorySize` spills its emulated scratch
++/// into the device-memory private arena (`PushField::PrivateArenaAddress`,
++/// `RuntimeFact::PrivateArena`); one whose static arena itself passes `maxComputeSharedMemorySize`
++/// stays refused; otherwise the pipeline reports the threads whose scratch fits as its maximum and
++/// its own threadgroup memory as its static length, as Metal reports it.
+ #[test]
+ fn the_scratch_must_fit_beside_the_threadgroup_memory() {
+-    // roadmap-2022: 16 KiB. An arena of exactly 16 KiB leaves nothing for the scratch.
++    // roadmap-2022: 16 KiB. An arena of exactly 16 KiB spills emulated scratch to device memory.
+     let Some(full) = arena_kernel(4096) else {
+         return;
+     };
+     let floor = profile("runtime-floor").expect("profile");
+-    match compile(&full, "barrier_k", &floor) {
++    let (plan, module) = typed_module(&full, "barrier_k", &floor).expect("spilled scratch compiles");
++    assert!(
++        plan.facts
++            .iter()
++            .any(|f| matches!(f, RuntimeFact::PrivateArena { slot_bytes: 16 })),
++        "expected PrivateArena fact: {:?}",
++        plan.facts
++    );
++    assert!(
++        !plan
++            .facts
++            .iter()
++            .any(|f| matches!(f, RuntimeFact::SimdgroupEmulation { .. })),
++        "spilled scratch uses no workgroup shared memory"
++    );
++    assert!(
++        plan.push
++            .fields
++            .iter()
++            .any(|f| f.field == PushField::PrivateArenaAddress),
++        "expected PrivateArenaAddress push field"
++    );
++    // Execute on CPU SPIR-V interpreter across multiple subgroup widths and scheduling orders.
++    const ARENA_BASE: u64 = 0x10_0000_0000;
++    for local in [[32, 1, 1], [48, 1, 1], [64, 1, 1]] {
++        let n: u32 = local.iter().product();
++        let mut spec = BTreeMap::new();
++        spec.extend(crate::pipeline::threadgroup_constants(local));
++        let mut push = vec![0u8; plan.push.push_range.map_or(0, |(_, end)| end as usize)];
++        for f in &plan.push.fields {
++            let PushLoc::Push { offset } = f.loc else {
++                panic!("{f:?} spilled");
++            };
++            let o = offset as usize;
++            match f.field {
++                PushField::SlotBindOffset(_) => {}
++                PushField::SlotGuestBase(s) => {
++                    let word = super::engine_word_phases::slot_word(guest_base(s.index));
++                    push[o..o + 8].copy_from_slice(&word.to_le_bytes());
++                }
++                PushField::SlotBounds(_) => {
++                    let word = super::engine_word_phases::bounds_word(n as usize * 4, 0);
++                    push[o..o + 8].copy_from_slice(&word);
++                }
++                PushField::ZeroAddress => {
++                    let word = super::engine_word_phases::ZERO_UNMAPPED;
++                    push[o..o + 8].copy_from_slice(&word.to_le_bytes());
++                }
++                PushField::PrivateArenaAddress => {
++                    push[o..o + 8].copy_from_slice(&ARENA_BASE.to_le_bytes());
++                }
++                PushField::DispatchRegion => {
++                    push[o..o + 32]
++                        .copy_from_slice(&region_bytes([0; 3], local, local).expect("packs"));
++                }
++                _ => panic!("unexpected push field {f:?}"),
++            }
++        }
++        let res = Resources {
++            buffers: vec![
++                Buffer {
++                    slot: Some(ResourceSlot {
++                        stage: Stage::Kernel,
++                        kind: ResourceKind::Buffer,
++                        index: 0,
++                    }),
++                    address: Some(guest_base(0)),
++                    bytes: vec![0; n as usize * 4],
++                },
++                Buffer {
++                    slot: None,
++                    address: Some(ARENA_BASE),
++                    bytes: vec![0; n as usize * 16],
++                },
++            ],
++            push,
++            spec,
++        };
++        for lanes in [SubgroupSize::W8, SubgroupSize::W16, SubgroupSize::W32] {
++            let out = words(&run_orders(&module, lanes, &res)[0]);
++            for t in 0..n {
++                // barrier_k writes tg[t] = (t ^ 1) * 3, then reads tg[(t & !31) | ((t + 1) & 31)].
++                let src = (t & !31) | ((t + 1) & 31);
++                if src < n && (src ^ 1) < n {
++                    let expected = (src ^ 1) * 3;
++                    assert_eq!(
++                        out[t as usize], expected,
++                        "local={local:?} lanes={lanes:?} t={t}"
++                    );
++                }
++            }
++        }
++    }
++    // Over 16 KiB static arena still refuses MaxComputeSharedMemorySize.
++    let Some(too_big) = arena_kernel(4097) else {
++        return;
++    };
++    match compile(&too_big, "barrier_k", &floor) {
+         Err(Error::Unsupported(u)) => {
+             assert_eq!(u.feature, Feature::ThreadgroupMemorySize);
+-            let needs = format!("{:?}", u.needs);
++        }
++        other => panic!("{other:?}"),
++    }
++    // Divergent/predicated kernel with a 32 KiB static arena on lavapipe (32 KiB limit):
++    // spills emulated scratch (including OpAtomic* vote/ballot and OpControlBarrier) to device
++    // memory, validates cleanly under spirv-val, and runs on the CPU SPIR-V interpreter.
++    let div_text = std::fs::read_to_string(engine_dir().join("simd_uniform.ll"))
++        .expect("read")
++        .replace("\r\n", "\n")
++        .replace("[128 x i32]", "[8192 x i32]")
++        .replacen(
++            "  %24 = phi i32 [ %22, %19 ], [ 0, %5 ]\n",
++            "  %24 = phi i32 [ %22, %19 ], [ 0, %div_done ]\n",
++            1,
++        )
++        .replacen(
++            "  %6 = mul i32 %1, 3\n",
++            "  %c = icmp ult i32 %1, 24\n  br i1 %c, label %div_go, label %div_done\n\ndiv_go:\n  %m = mul i32 %1, 3\n  %s = tail call i32 @air.simd_shuffle_xor.u.i32(i32 %m, i16 1)\n  %v = tail call i1 @air.simd_any(i1 %c)\n  %vz = zext i1 %v to i32\n  %s2 = add i32 %s, %vz\n  br label %div_done\n\ndiv_done:\n  %6 = phi i32 [ %s2, %div_go ], [ 0, %5 ]\n",
++            1,
++        )
++        .replacen(
++            "\ndeclare void @air.simdgroup.barrier",
++            "\ndeclare i32 @air.simd_shuffle_xor.u.i32(i32, i16)\n\ndeclare void @air.simdgroup.barrier",
++            1,
++        );
++    if let Some(div_bc) = assemble_text("arena-div-8192", &div_text) {
++        let lp = profile("lavapipe").expect("profile");
++        let (dplan, _) =
++            typed_module(&div_bc, "barrier_k", &lp).expect("divergent spilled scratch compiles");
++        assert!(dplan
++            .facts
++            .iter()
++            .any(|f| matches!(f, RuntimeFact::PrivateArena { slot_bytes: 16 })));
++        assert!(!dplan
++            .facts
++            .iter()
++            .any(|f| matches!(f, RuntimeFact::SimdgroupEmulation { .. })));
++        let dev = lavapipe();
++        let dpipe = pipeline(&dev, &div_bc, "barrier_k");
++        let spirv_bytes: Vec<u8> = dpipe
++            .stage
++            .spirv
++            .iter()
++            .flat_map(|w| w.to_le_bytes())
++            .collect();
++        if let Ok(mut child) = std::process::Command::new("spirv-val")
++            .args([
++                "--target-env",
++                "vulkan1.2",
++                "--scalar-block-layout",
++                "--uniform-buffer-standard-layout",
++                "--workgroup-scalar-block-layout",
++                "--allow-localsizeid",
++                "-",
++            ])
++            .stdin(std::process::Stdio::piped())
++            .stdout(std::process::Stdio::piped())
++            .stderr(std::process::Stdio::piped())
++            .spawn()
++        {
++            use std::io::Write;
++            child.stdin.take().unwrap().write_all(&spirv_bytes).unwrap();
++            let out = child.wait_with_output().unwrap();
+             assert!(
+-                needs.contains("MaxComputeSharedMemorySize")
+-                    && needs.contains("required: 16512")
+-                    && needs.contains("available: 16384"),
+-                "{needs}"
++                out.status.success(),
++                "spirv-val failed on divergent spilled scratch:\n{}\n{}",
++                String::from_utf8_lossy(&out.stdout),
++                String::from_utf8_lossy(&out.stderr)
+             );
+         }
+-        other => panic!("{other:?}"),
+     }
+     // lavapipe: 32 KiB. An arena of 31 KiB leaves 1 KiB, the scratch of 8 simdgroups, which the
+     // reported static length, the kernel's own 31 KiB, does not count.
+@@ -2142,20 +2304,18 @@ fn the_emulated_tiers_limits_stay_refused_for_partial_simdgroups() {
+         .facts
+         .contains(&RuntimeFact::EmulatedSimdgroups));
+ 
+-    // 32 KiB of shared memory: an arena of 32 KiB leaves nothing for the scratch.
++    // 32 KiB of shared memory: an arena of 32 KiB spills emulated scratch to device memory.
+     assert_eq!(p.fields().limits.max_compute_shared_memory_size, 32 * 1024);
+     let Some(full) = arena_kernel(8192) else {
+         return;
+     };
+     compile(&full, "barrier_k", p).expect("Direct");
+-    match emulated(&full, "barrier_k") {
+-        Err(Error::Unsupported(u)) => {
+-            assert_eq!(u.feature, Feature::ThreadgroupMemorySize);
+-            let needs = format!("{:?}", u.needs);
+-            assert!(needs.contains("required: 32896"), "{needs}");
+-        }
+-        other => panic!("{other:?}"),
+-    }
++    let spilled = emulated(&full, "barrier_k").expect("spilled emulated variant");
++    assert!(spilled
++        .artifact()
++        .facts
++        .iter()
++        .any(|f| matches!(f, RuntimeFact::PrivateArena { .. })));
+ 
+     // An arena of 31 KiB leaves the scratch of 8 simdgroups.
+     let Some(bc) = arena_kernel(31 * 256) else {
+-- 
+2.54.0.windows.1
+

@@ -29,6 +29,61 @@ final class GuestFiles {
 
     private GuestFiles() { }
 
+    static final String LOW_MEMORY = "low-memory-mode";
+    /**
+     * Legacy labels from earlier experiments — always healed out of disabled.plist so upgrading
+     * never leaves stale entries behind.
+     */
+    private static final String[] ALWAYS_KEEP_DAEMONS = {
+        "com.apple.chronod", "com.apple.assistantd", "com.apple.assistant_service",
+        "com.apple.assistant_cdmd", "com.apple.siriinferenced", "com.apple.photoanalysisd",
+        "com.apple.cloudphotod", "com.apple.mediaanalysisd.service",
+        "com.apple.GenerativeFunctions.agentstored", "com.apple.aeroml.intentrecommend.intentrecommendd",
+        "com.apple.Archetype.textcontextd", "com.apple.knowledgeconstructiond",
+        "com.apple.biomesyncd", "com.apple.hybridsearchd", "com.apple.searchtoold",
+        "com.apple.bird", "com.apple.CloudSettingsSyncAgent", "com.apple.SafariBookmarksSyncAgent",
+        "com.apple.SecureBackupDaemon", "com.apple.EscrowSecurityAlert",
+        "com.apple.appleaccounttransparencyd", "com.apple.ckdiscretionaryd",
+        "com.apple.cksharingmanagementd", "com.apple.cloudos.meshnetd", "com.apple.SyncAgent",
+        "com.apple.AppSSODaemon", "com.apple.appstorecomponentsd", "com.apple.applicensedeliveryd",
+        "com.apple.appplaceholdersyncd", "com.apple.Maps.mapssyncd", "com.apple.Maps.pushdaemon",
+        "com.apple.bookdatastored", "com.apple.Safari.SafeBrowsing.Service",
+        "com.apple.Safari.passwordbreachd", "com.apple.CarPlayApp", "com.apple.airplayd",
+        "com.apple.cmio.ContinuityCaptureAgent", "com.apple.continuitycaptured",
+        "com.apple.companiond", "com.apple.companion_proxy", "com.apple.arkitd",
+        "com.apple.biometrickitd.pearl", "com.apple.avatarsd", "com.apple.alwaysonexclavesd",
+        "com.apple.aned", "com.apple.GameController.gamecontrollerd",
+        "com.apple.CallHistorySyncHelper", "com.apple.callhistoryd", "com.apple.callintelligenced",
+        "com.apple.avconferenced", "com.apple.carrierutilitiesd", "com.apple.cellularcertd",
+        "com.apple.ap.promotedcontentd", "com.apple.attributionkitd",
+        "com.apple.appinstallationmetricsd", "com.apple.OTATaskingAgent", "com.apple.betaenrollmentd",
+        "com.apple.PerformanceTrace.ptpassivecollectiond", "com.apple.aggregated.addaily",
+        "com.apple.ProxiedCrashCopier.ProxyingDevice", "com.apple.crash_mover",
+        "com.apple.ReportMemoryException", "com.apple.ReportSystemMemory",
+        "com.apple.IOAccelMemoryInfoCollector", "com.apple.SiriTTSTrainingAgent",
+        "com.apple.ciphermld", "com.apple.anomalydetectiond",
+    };
+
+    /**
+     * Five actually-resident, unused iOS daemons measured via /proc RSS (~683 MB combined)
+     * that are not in fwprep's core or re-enabled lists.
+     */
+    private static final String[] LOW_MEMORY_DAEMONS = {
+        "com.apple.geod",
+        "com.apple.replayd",
+        "com.apple.mobilerepaird",
+        "com.apple.safetyalertsd",
+        "com.apple.sleepd",
+    };
+
+    static boolean lowMemory(Context c) {
+        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(LOW_MEMORY, false);
+    }
+
+    static void setLowMemory(Context c, boolean on) {
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(LOW_MEMORY, on).apply();
+    }
+
     static void install(Context c, File root, boolean enableCamera) {
         Device device = Device.current(c);
         if (device == Device.MAC) {
@@ -49,6 +104,7 @@ final class GuestFiles {
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copy(c, "assets/daemons/", new File(root, "usr/libexec"));
         daemonJobs(c, root);
+        applyLowMemoryDaemons(root, lowMemory(c));
         shallowFramebuffer(root);
         timeZone(root, device);
         registry(c, root);
@@ -187,6 +243,59 @@ final class GuestFiles {
      * a root needs (an older prune version, a missing stamp, iDroid's jobs, the guest daemons
      * present) and changes nothing where it is current, so it runs before every boot.
      */
+    /**
+     * Toggles non-essential memory-heavy iOS daemons (Today View / Widget host chronod, photo/media
+     * background analyzers, Siri inference, search indexers) in launchd's XML disabled.plist.
+     * Turning the mode off cleanly removes only these entries.
+     */
+    private static void applyLowMemoryDaemons(File root, boolean enabled) {
+        File f = new File(root, "private/var/db/com.apple.xpc.launchd/disabled.plist");
+        if (!f.isFile()) return;
+        try {
+            String xml = new String(readAll(f), java.nio.charset.StandardCharsets.UTF_8);
+            int closeDict = xml.lastIndexOf("</dict>");
+            if (closeDict < 0) return;
+            String updated = xml;
+            // Always heal required daemons (chronod, assistantd, photoanalysisd) so Today View never hangs.
+            for (String keep : ALWAYS_KEEP_DAEMONS) {
+                String regex = "(?m)^[ \\t]*<key>" + java.util.regex.Pattern.quote(keep)
+                        + "</key>\\r?\\n[ \\t]*<true/>\\r?\\n?";
+                updated = updated.replaceAll(regex, "");
+            }
+            if (enabled) {
+                int insertAt = updated.lastIndexOf("</dict>");
+                if (insertAt < 0) return;
+                StringBuilder add = new StringBuilder();
+                for (String key : LOW_MEMORY_DAEMONS) {
+                    String tag = "<key>" + key + "</key>";
+                    if (!updated.contains(tag)) {
+                        add.append("\t\t").append(tag).append("\n\t\t<true/>\n");
+                    }
+                }
+                if (add.length() > 0) {
+                    updated = updated.substring(0, insertAt) + add + updated.substring(insertAt);
+                }
+                if (updated.equals(xml)) return;
+            } else {
+                for (String key : LOW_MEMORY_DAEMONS) {
+                    String regex = "(?m)^[ \\t]*<key>" + java.util.regex.Pattern.quote(key)
+                            + "</key>\\r?\\n[ \\t]*<true/>\\r?\\n?";
+                    updated = updated.replaceAll(regex, "");
+                }
+                if (updated.equals(xml)) return;
+            }
+            File fresh = new File(f.getPath() + ".new");
+            try (OutputStream out = new FileOutputStream(fresh)) {
+                out.write(updated.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            fresh.setReadable(true, false);
+            if (!fresh.renameTo(f)) throw new IOException("cannot update " + f);
+            Log.i(TAG, "Low-memory daemons " + (enabled ? "disabled" : "restored") + " in disabled.plist");
+        } catch (IOException e) {
+            Log.w(TAG, "cannot update launchd disabled.plist for low-memory mode", e);
+        }
+    }
+
     private static void daemonJobs(Context c, File root) {
         if (!new File(root, "System/Library/xpc/launchd.plist").exists()
                 && !new File(root, "System/Library/xpc/launchd.plist.orig").exists()) return;

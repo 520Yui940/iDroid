@@ -476,7 +476,9 @@ final class Gpu {
         // Keep 60 Hz on small-floor GPUs (e.g. 2-core Mali-G57) so high-refresh panels do not saturate them.
         float allowed = allowedRate(c, small);
         int limit = RefreshMode.current(c).hz;
-        if (limit > 0 && allowed > limit) allowed = limit;
+        if (limit == 120) allowed = 120;
+        else if (limit == 90) allowed = Math.min(Math.max(allowed, 90), 90);
+        else if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
         return o;
     }
@@ -488,6 +490,8 @@ final class Gpu {
      */
     enum RefreshMode {
         AUTO(R.string.settings_refresh_auto, R.string.settings_refresh_auto_detail, 0),
+        HZ120(R.string.settings_refresh_120, R.string.settings_refresh_120_detail, 120),
+        HZ90(R.string.settings_refresh_90, R.string.settings_refresh_90_detail, 90),
         HZ60(R.string.settings_refresh_60, R.string.settings_refresh_60_detail, 60),
         HZ30(R.string.settings_refresh_30, R.string.settings_refresh_30_detail, 30);
 
@@ -524,6 +528,7 @@ final class Gpu {
      */
     static int limitedRate(Context c) {
         int limit = RefreshMode.current(c).hz;
+        if (limit == 120) return 120;
         return limit > 0 && allowedRate(c, false) > limit ? limit : 0;
     }
 

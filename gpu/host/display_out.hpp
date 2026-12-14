@@ -66,6 +66,23 @@ class DisplayOut {
     return link_ >= 0 && showing_ && !retired_;
   }
 
+  // Whether the app's display relay has ever become visible. Used to distinguish
+  // a backgrounded app from a broken relay falling back to PanelLink.
+  bool has_shown() {
+    std::lock_guard<std::mutex> hold(lock_);
+    return has_shown_;
+  }
+
+  // Waits up to `ms` milliseconds while the app is hidden (no surface), waking
+  // immediately if the app becomes visible again. Returns true if visible now.
+  bool wait_while_hidden(int ms) {
+    std::unique_lock<std::mutex> hold(lock_);
+    auto visible = [&] { return link_ >= 0 && showing_ && !retired_; };
+    if (visible()) return true;
+    showing_changed_.wait_for(hold, std::chrono::milliseconds(ms), visible);
+    return visible();
+  }
+
   // A second's count, for the log: frames sent, and since the start.
   void note_presented() {
     std::lock_guard<std::mutex> hold(lock_);
@@ -133,6 +150,7 @@ class DisplayOut {
         reader_ = next;
         held_.clear();  // AImageReader_delete also deletes each acquired image.
         retired_ = false;
+        if (link_ >= 0 && showing_) showing_changed_.notify_all();
       }
       drop = take_fallback_buffers_locked(discard);
     }
@@ -373,6 +391,10 @@ class DisplayOut {
           // Losing the layer does not release submitted images. The app can still acknowledge them.
           release_fences_ = compatible && p.b != 0;
           showing_ = showing;
+          if (showing_) {
+            has_shown_ = true;
+            showing_changed_.notify_all();
+          }
         }
         if (fence >= 0) close(fence);
       }
@@ -427,8 +449,10 @@ class DisplayOut {
   AImageReader* reader_ = nullptr;
   AImageReader* next_reader_ = nullptr;
   std::condition_variable image_released_;
+  std::condition_variable showing_changed_;
   int link_ = -1;
   bool showing_ = false;
+  bool has_shown_ = false;
   bool release_fences_ = false;
   bool retired_ = false;
   std::set<uint64_t> sent_;          // the buffers this link's app knows

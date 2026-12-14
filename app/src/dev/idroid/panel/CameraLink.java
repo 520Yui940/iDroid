@@ -74,6 +74,8 @@ final class CameraLink implements Closeable {
     private Integer cameraRotation;
     /** CONTROL_ZOOM_RATIO for every request of the open camera, or null for none. */
     private Float zoomRatio;
+    /** CONTROL_AE_TARGET_FPS_RANGE for preview requests, or null to keep HAL default. */
+    private android.util.Range<Integer> previewFpsRange;
     /** The name the guest's ultrawide lens has in the capabilities and the D27 profile. */
     static final String ULTRA_WIDE = "Back Ultra Wide Camera";
     private int copyRotation;
@@ -174,12 +176,14 @@ final class CameraLink implements Closeable {
                 Integer rotation = scalerRotation(info, degrees);
                 int softwareRotation = rotation != null && rotation != CaptureRequest.SCALER_ROTATE_AND_CROP_NONE
                         ? 0 : degrees;
+                android.util.Range<Integer> fpsRange = previewFpsRange(info);
                 manager.openCamera(id, new CameraDevice.StateCallback() {
                     @Override public void onOpened(CameraDevice device) {
                         if (current != client || closed) { device.close(); return; }
                         camera = device;
                         cameraRotation = rotation;
                         zoomRatio = zoom;
+                        previewFpsRange = fpsRange;
                         copyRotation = softwareRotation;
                         startPreview(client, sizes, info);
                     }
@@ -231,6 +235,7 @@ final class CameraLink implements Closeable {
     }
 
     private static boolean constrainedMemory(Context context) {
+        if (GuestFiles.lowMemory(context)) return true;
         ActivityManager am = context.getSystemService(ActivityManager.class);
         if (am == null) return false;
         ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
@@ -403,12 +408,37 @@ final class CameraLink implements Closeable {
         return CaptureRequest.SCALER_ROTATE_AND_CROP_NONE;
     }
 
+    /**
+     * Pick a steady 30 FPS preview range so Camera2 AE does not drop indoor preview to 5-10 FPS
+     * when the HAL defaults to a wide variable range like [5, 30].
+     */
+    private static android.util.Range<Integer> previewFpsRange(CameraCharacteristics info) {
+        android.util.Range<Integer>[] ranges =
+                info.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        if (ranges == null) return null;
+        android.util.Range<Integer> best = null;
+        for (android.util.Range<Integer> r : ranges) {
+            if (r == null) continue;
+            int lo = r.getLower(), hi = r.getUpper();
+            if (lo == 30 && hi == 30) return r;
+            if (hi >= 30 && lo <= 30) {
+                if (best == null || lo > best.getLower()
+                        || (lo == best.getLower() && hi < best.getUpper())) {
+                    best = r;
+                }
+            }
+        }
+        return best;
+    }
+
     private CaptureRequest request(int template, Surface target) throws CameraAccessException {
         CaptureRequest.Builder builder = camera.createCaptureRequest(template);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && cameraRotation != null)
             builder.set(CaptureRequest.SCALER_ROTATE_AND_CROP, cameraRotation);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && zoomRatio != null)
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio);
+        if (template == CameraDevice.TEMPLATE_PREVIEW && previewFpsRange != null)
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, previewFpsRange);
         builder.addTarget(target);
         return builder.build();
     }
@@ -447,7 +477,8 @@ final class CameraLink implements Closeable {
                         dimensions.putInt(swap ? src.getHeight() : src.getWidth()).putInt(swap ? src.getWidth() : src.getHeight());
                     client.socket.getOutputStream().write(dimensions.array());
                     Log.i("iDroidCamera", "Camera2 " + camera.getId() + " preview " + reader.getWidth() + "x" +
-                          reader.getHeight() + " still " + still.getWidth() + "x" + still.getHeight() + " copy rotation " + copyRotation);
+                          reader.getHeight() + " still " + still.getWidth() + "x" + still.getHeight() +
+                          " fps " + previewFpsRange + " copy rotation " + copyRotation);
                     configured.setRepeatingRequest(preview, null, handler);
                 } catch (IOException | CameraAccessException | IllegalStateException e) { disconnect(client.socket); }
             }
