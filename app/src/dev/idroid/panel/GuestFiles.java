@@ -65,7 +65,7 @@ final class GuestFiles {
     };
 
     /**
-     * Five actually-resident, unused iOS daemons measured via /proc RSS (~683 MB combined)
+     * Actually-resident, unused iOS daemons measured via /proc RSS (~1.19 GB combined)
      * that are not in fwprep's core or re-enabled lists.
      */
     private static final String[] LOW_MEMORY_DAEMONS = {
@@ -74,6 +74,8 @@ final class GuestFiles {
         "com.apple.mobilerepaird",
         "com.apple.safetyalertsd",
         "com.apple.sleepd",
+        "com.apple.momentsd",
+        "com.apple.tipsd",
     };
 
     static boolean lowMemory(Context c) {

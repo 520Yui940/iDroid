@@ -1705,13 +1705,34 @@ class Host {
             if (!in_blocks(c, spans[i].offset, spans[i].length)) return kIOReturnBadArgument;
         }
         if (type == RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN && size == sizeof(RgfxHeapTextureSizeAndAlign)) {
+          RgfxTextureDescriptor norm_desc = {};
+          memcpy(&norm_desc, struct_in + offsetof(RgfxHeapTextureSizeAndAlign, desc), sizeof(norm_desc));
+          norm_desc.swizzle = 0;
+          norm_desc.reserved_2c = 0;
           SizeDescKey key;
-          memcpy(key.data(), struct_in + offsetof(RgfxHeapTextureSizeAndAlign, desc), key.size());
+          memcpy(key.data(), &norm_desc, key.size());
           RgfxSizeAndAlign cached = {};
           if (lookup_size_cache(key, &cached)) {
             cached.header.seqno = 0;
             const auto* raw = reinterpret_cast<const uint8_t*>(&cached);
             const size_t n = std::min<size_t>({sizeof(cached), rq.struct_out_max, kLifecycleReplyMax});
+            out[0] = 0;
+            struct_out.assign(raw, raw + n);
+            return kIOReturnSuccess;
+          }
+          RgfxSizeAndAlign direct = {};
+          if (rvg_graphics_device_heap_texture_size_and_align(
+                  device_, struct_in, size, &direct, sizeof(direct)) == RVG_OK) {
+            direct.header.seqno = 0;
+            if (direct.header.type == RGFX_EVT_SIZE_AND_ALIGN && direct.status == RGFX_STATUS_OK) {
+              store_size_cache(key, direct);
+            }
+            if (g_verbose) {
+              std::lock_guard<std::mutex> hold(lock_);
+              c.submits_noted[type]++;
+            }
+            const auto* raw = reinterpret_cast<const uint8_t*>(&direct);
+            const size_t n = std::min<size_t>({sizeof(direct), rq.struct_out_max, kLifecycleReplyMax});
             out[0] = 0;
             struct_out.assign(raw, raw + n);
             return kIOReturnSuccess;
@@ -1832,8 +1853,12 @@ class Host {
           memcpy(&ans, reply.data(), sizeof(ans));
           if (ans.header.type == RGFX_EVT_SIZE_AND_ALIGN && ans.status == RGFX_STATUS_OK) {
             ans.header.seqno = 0;
+            RgfxTextureDescriptor norm_desc = {};
+            memcpy(&norm_desc, struct_in + offsetof(RgfxHeapTextureSizeAndAlign, desc), sizeof(norm_desc));
+            norm_desc.swizzle = 0;
+            norm_desc.reserved_2c = 0;
             SizeDescKey key;
-            memcpy(key.data(), struct_in + offsetof(RgfxHeapTextureSizeAndAlign, desc), key.size());
+            memcpy(key.data(), &norm_desc, key.size());
             store_size_cache(key, ans);
           }
         }

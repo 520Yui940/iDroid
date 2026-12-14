@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: 520Yui940 <184087827+520Yui940@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 22:12:00 +0800
+Subject: [PATCH 30/30] graphics: expose synchronous heap_texture_size_and_align
+ bypassing ring 0
+
+RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN (536) is a stateless read-only query
+over vkGetDeviceImageMemoryRequirements, yet cache misses previously went
+through ring 0 and waited behind pipeline compiles and control-ring
+interrupts (70-165 ms/s under scrolling). Expose a direct thread-safe C FFI
+on GraphicsDevice so gpu-host can answer cache misses synchronously on the
+calling thread (~35 us/call).
+
+Signed-off-by: 520Yui940 <184087827+520Yui940@users.noreply.github.com>
+---
+ crates/reims-vgpu-c/include/reims_vgpu.h | 11 ++++++++++
+ crates/reims-vgpu-c/src/graphics.rs      | 31 ++++++++++++++++++++++++
+ crates/reims-vgpu/src/graphics.rs        | 24 ++++++++++++++++++
+ 3 files changed, 66 insertions(+)
+
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+index 49d10ae..45f6f0a 100644
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -969,6 +969,17 @@ RvgStatus rvg_graphics_device_set_display_connected(RvgGraphicsDevice *device,
+ // `device` is a live graphics device handle.
+ uint32_t rvg_graphics_device_mmio_read(RvgGraphicsDevice *device, uint64_t offset);
+ 
++// Synchronously answers a HEAP_TEXTURE_SIZE_AND_ALIGN wire message directly on the underlying
++// GPU device without posting to ring 0. Writes RgfxSizeAndAlign into out_reply.
++//
++// # Safety
++// `device` is a live graphics device handle; `message` and `out_reply` are valid for their lengths.
++RvgStatus rvg_graphics_device_heap_texture_size_and_align(RvgGraphicsDevice *device,
++                                                          const void *message,
++                                                          size_t message_len,
++                                                          void *out_reply,
++                                                          size_t out_reply_len);
++
+ // A 32-bit write of BAR 0 at `offset`, below RVG_GRAPHICS_MSIX_OFFSET: STATUS, and DOORBELL
+ // where the host's ioeventfd did not take the write; other offsets are ignored. A write of 0 to
+ // STATUS resets the device, and waits for the command the device is taking, which waits for
+diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
+index cfb172d..10e29f2 100644
+--- a/crates/reims-vgpu-c/src/graphics.rs
++++ b/crates/reims-vgpu-c/src/graphics.rs
+@@ -1063,6 +1063,37 @@ pub unsafe extern "C" fn rvg_graphics_device_mmio_read(
+     })
+ }
+ 
++/// Synchronously answers a `HEAP_TEXTURE_SIZE_AND_ALIGN` wire message directly on the underlying
++/// GPU device without posting to ring 0. Writes `RgfxSizeAndAlign` into `out_reply`.
++///
++/// # Safety
++/// `device` is a live graphics device handle; `message` points to `message_len` readable bytes;
++/// `out_reply` points to `out_reply_len` writable bytes.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rvg_graphics_device_heap_texture_size_and_align(
++    device: *mut RvgGraphicsDevice,
++    message: *const core::ffi::c_void,
++    message_len: usize,
++    out_reply: *mut core::ffi::c_void,
++    out_reply_len: usize,
++) -> RvgStatus {
++    ffi::export(|| {
++        if message.is_null() || out_reply.is_null() {
++            return RVG_ERR_INVALID_ARGUMENT;
++        }
++        // SAFETY: the caller's contract.
++        let dev = unsafe { live(device, "rvg_graphics_device_heap_texture_size_and_align") };
++        // SAFETY: the caller's contract.
++        let msg = unsafe { std::slice::from_raw_parts(message.cast::<u8>(), message_len) };
++        // SAFETY: the caller's contract.
++        let out = unsafe { std::slice::from_raw_parts_mut(out_reply.cast::<u8>(), out_reply_len) };
++        match dev.device.heap_texture_size_and_align(msg, out) {
++            Ok(_) => RVG_OK,
++            Err(err) => status(err),
++        }
++    })
++}
++
+ /// A 32-bit write of BAR 0 at `offset`, below RVG_GRAPHICS_MSIX_OFFSET: STATUS, and DOORBELL
+ /// where the host's ioeventfd did not take the write; other offsets are ignored. A write of 0 to
+ /// STATUS resets the device, and waits for the command the device is taking, which waits for
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index c050b67..2bb121f 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -1566,6 +1566,30 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+         self.device.region_base()
+     }
+ 
++    /// Synchronously answers a `HEAP_TEXTURE_SIZE_AND_ALIGN` wire message directly on the
++    /// underlying GPU device without round-tripping through ring 0.
++    /// Writes the `RgfxSizeAndAlign` reply into `out_reply` and returns the bytes written.
++    pub fn heap_texture_size_and_align(
++        &self,
++        message: &[u8],
++        out_reply: &mut [u8],
++    ) -> Result<usize, Error> {
++        let control = self.ending.upgrade().ok_or(Error::InvalidArgument)?;
++        let answer = entry::run(|_| {
++            control
++                .decoders
++                .sender(None, Sinks::default())
++                .heap_texture_size_and_align(&control.device, message)
++        })
++        .ok_or(Error::InvalidArgument)?;
++        let bytes = answer.as_bytes();
++        if out_reply.len() < bytes.len() {
++            return Err(Error::InvalidArgument);
++        }
++        out_reply[..bytes.len()].copy_from_slice(bytes);
++        Ok(bytes.len())
++    }
++
+     /// How many of the guest's completion records were handed over to the queues' threads to
+     /// post, from threads that may not post them (the sinks' `post_from_handler`).
+     #[cfg(any(test, feature = "testkit"))]
+-- 
+2.54.0.windows.1

@@ -38,10 +38,59 @@ final class PhoneDisplay {
         throw new IllegalArgumentException("Invalid --phone-display");
     }
 
-    // Keep existing MobileGestalt scale cache (v0.6 behavior) so switching to 2x preserves
-    // comfortable UI sizing and avoids packing extra UI elements/draws on screen.
+    /**
+     * Little-endian ScreenDimensions payload (1170x2532, 460 dpi, 3.0f scale) inside
+     * com.apple.MobileGestalt.plist when iOS built its cache at native 3x.
+     */
+    private static final byte[] HEALTHY_3X_SIG = {
+        (byte) 0x92, 0x04, 0x00, 0x00,
+        (byte) 0xe4, 0x09, 0x00, 0x00,
+        (byte) 0xcc, 0x01, 0x00, 0x00,
+        0x00, 0x00, 0x40, 0x40
+    };
+
+    static java.io.File gestaltCache(java.io.File root) {
+        return new java.io.File(root, "private/var/containers/Shared/SystemGroup/"
+                + "systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist");
+    }
+
+    /** True when MobileGestalt's cache already holds native 1170x2532@3.0 screen dimensions. */
+    static boolean hasHealthy3xCache(java.io.File root) {
+        java.io.File cache = gestaltCache(root);
+        if (!cache.isFile() || cache.length() < HEALTHY_3X_SIG.length || cache.length() > 1024 * 1024)
+            return false;
+        byte[] buf = new byte[(int) cache.length()];
+        try (java.io.InputStream in = new java.io.FileInputStream(cache)) {
+            int off = 0;
+            while (off < buf.length) {
+                int n = in.read(buf, off, buf.length - off);
+                if (n < 0) break;
+                off += n;
+            }
+            for (int i = 0; i <= off - HEALTHY_3X_SIG.length; i++) {
+                boolean match = true;
+                for (int j = 0; j < HEALTHY_3X_SIG.length; j++) {
+                    if (buf[i + j] != HEALTHY_3X_SIG[j]) { match = false; break; }
+                }
+                if (match) return true;
+            }
+        } catch (java.io.IOException e) {
+            return false;
+        }
+        return false;
+    }
+
+    static boolean clearGestaltCache(java.io.File root) {
+        java.io.File cache = gestaltCache(root);
+        return cache.delete() || !cache.exists();
+    }
+
+    // Keep the 3x MobileGestalt scale cache when switching down to 2x (v0.6-mt6993-wp8 behavior)
+    // so 2x uses a smaller framebuffer without shrinking/crowding the UI. Still refresh the cache
+    // when booting at 3x after a non-3x boot so stale 2x caches never get stuck.
     static boolean refreshScale(java.io.File root, int previous, int scale) {
-        return true;
+        if (previous == scale || scale != 3) return true;
+        return clearGestaltCache(root);
     }
 
     boolean standard() { return points == 390 && scale == 3; }

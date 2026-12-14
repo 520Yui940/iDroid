@@ -94,23 +94,27 @@ final class Kernel {
         String macPanelSpec = null;
         if (device == Device.PHONE) {
             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
-            int quality = prefs.getInt(PhoneDisplay.SCALE, 3);
-            // 只在启动时读取一次，保证内核与 GPU 使用同一个分辨率。
-            PowerManager power = quality == PhoneDisplay.AUTO ? c.getSystemService(PowerManager.class) : null;
+            File rootDir = new File(home, "root");
             try {
-                display = new PhoneDisplay(prefs.getInt(PhoneDisplay.WIDTH, 390), quality,
-                        power != null && power.isPowerSaveMode()).effective(extra);
+                if (extra.contains("--phone-display")) {
+                    display = new PhoneDisplay(390, 3).effective(extra);
+                } else if (PhoneDisplay.hasHealthy3xCache(rootDir)) {
+                    // Golden MT6993 pairing: keep native 1170x2532@3x MobileGestalt layout/assets
+                    // while rendering into a 780x1688@2 framebuffer (56% fewer pixels).
+                    display = new PhoneDisplay(390, 2);
+                } else {
+                    // First boot (no cache yet) or stale 2x cache from an earlier v0.8 build:
+                    // clear any stale cache and boot once at native 3x so iOS writes a clean 3x
+                    // MobileGestalt cache; every subsequent boot automatically uses 780x1688@2.
+                    PhoneDisplay.clearGestaltCache(rootDir);
+                    display = null;
+                }
             } catch (IllegalArgumentException e) {
                 return launchFailed(c, boot, "Invalid phone display option", e);
             }
-            // Use the resolved scale, including Battery Saver and command-line overrides.
-            // A pre-upgrade installation may have an untracked cache at either scale.
             int scale = display == null ? 3 : display.scale;
-            int previous = prefs.getInt("boot-scale", 0);
-            if (previous != scale) {
-                if (PhoneDisplay.refreshScale(new File(home, "root"), previous, scale))
-                    prefs.edit().putInt("boot-scale", scale).commit();
-                else Log.w(TAG, "could not refresh MobileGestalt scale");
+            if (prefs.getInt("boot-scale", 0) != scale) {
+                prefs.edit().putInt("boot-scale", scale).commit();
             }
             if (display != null && !extra.contains("--phone-display")) {
                 cmd.add("--phone-display");
