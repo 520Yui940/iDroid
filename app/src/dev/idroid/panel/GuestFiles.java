@@ -30,14 +30,18 @@ final class GuestFiles {
     private GuestFiles() { }
 
     static final String LOW_MEMORY = "low-memory-mode";
-    private static final String[] LOW_MEMORY_DAEMONS = {
-        // Today View / Widgets & Photo / Media background analyzers
+    /** Daemons that SpringBoard / Today View require (never disable, and heal if previously written). */
+    private static final String[] ALWAYS_KEEP_DAEMONS = {
         "com.apple.chronod",
+        "com.apple.assistantd",
         "com.apple.photoanalysisd",
+    };
+
+    private static final String[] LOW_MEMORY_DAEMONS = {
+        // Photo cloud / Media background analyzers (never touching chronod / assistantd / photoanalysisd)
         "com.apple.cloudphotod",
         "com.apple.mediaanalysisd.service",
-        // Siri / Apple Intelligence / Neural Engine / ML (no ANE / Siri in iDroid)
-        "com.apple.assistantd",
+        // Siri sub-daemons / Apple Intelligence / Neural Engine / ML (no ANE / Siri in iDroid)
         "com.apple.assistant_service",
         "com.apple.assistant_cdmd",
         "com.apple.SiriTTSTrainingAgent",
@@ -285,7 +289,15 @@ final class GuestFiles {
             int closeDict = xml.lastIndexOf("</dict>");
             if (closeDict < 0) return;
             String updated = xml;
+            // Always heal required daemons (chronod, assistantd, photoanalysisd) so Today View never hangs.
+            for (String keep : ALWAYS_KEEP_DAEMONS) {
+                String regex = "(?m)^[ \\t]*<key>" + java.util.regex.Pattern.quote(keep)
+                        + "</key>\\r?\\n[ \\t]*<true/>\\r?\\n?";
+                updated = updated.replaceAll(regex, "");
+            }
             if (enabled) {
+                int insertAt = updated.lastIndexOf("</dict>");
+                if (insertAt < 0) return;
                 StringBuilder add = new StringBuilder();
                 for (String key : LOW_MEMORY_DAEMONS) {
                     String tag = "<key>" + key + "</key>";
@@ -293,8 +305,10 @@ final class GuestFiles {
                         add.append("\t\t").append(tag).append("\n\t\t<true/>\n");
                     }
                 }
-                if (add.length() == 0) return;
-                updated = updated.substring(0, closeDict) + add + updated.substring(closeDict);
+                if (add.length() > 0) {
+                    updated = updated.substring(0, insertAt) + add + updated.substring(insertAt);
+                }
+                if (updated.equals(xml)) return;
             } else {
                 for (String key : LOW_MEMORY_DAEMONS) {
                     String regex = "(?m)^[ \\t]*<key>" + java.util.regex.Pattern.quote(key)
