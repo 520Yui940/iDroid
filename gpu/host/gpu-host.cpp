@@ -3096,9 +3096,19 @@ class Host {
   int32_t present(uint32_t surface, uint64_t* copied, uint64_t since_ns, uint64_t period_ns) {
     *copied = 0;
     if (!display_out_) return kIOReturnUnsupported;
-    if (surface == 0 || !display_out_->showing()) {
-      present_none(surface == 0 ? nullptr : "the app shows nothing");
-      return surface == 0 ? kIOReturnSuccess : kIOReturnUnsupported;
+    if (surface == 0) {
+      present_none(nullptr);
+      return kIOReturnSuccess;
+    }
+    if (!display_out_->showing()) {
+      present_none("the app shows nothing");
+      if (!display_out_->has_shown()) return kIOReturnUnsupported;
+      // Pace hidden background presents (~2 Hz, 500 ms) so backboardd stops
+      // spinning 11-40 CBs/s while the app has no surface, waking immediately
+      // when the user returns to the app.
+      if (!display_out_->wait_while_hidden(500)) {
+        return kIOReturnSuccess;
+      }
     }
     std::unique_lock<std::mutex> hold(present_lock_);
     if (surface == refused_surface_) return kIOReturnUnsupported;

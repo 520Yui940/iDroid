@@ -2,7 +2,7 @@
 
 This document tracks the experimental work on branch `feat/mt6993-mali-g1-ultra` targeting **MediaTek MT6993 (Dimensity 9500)** with **ARM Mali-G1-Ultra MC12** (Vulkan driver `v1.r54p1`).
 
-> **Status:** Experimental personal fork branch based on `tiann/iDroid` (`591e8c9`). Patch numbers `0043–0048` in `gpu/patches/metal2vulkan/` and `0024–0025` in `gpu/patches/reims-vgpu/` continue from upstream's `#1353` sequence and will need renumbering when rebased onto newer upstream commits.
+> **Status:** Experimental personal fork branch based on `tiann/iDroid` (`591e8c9`). Patch numbers `0043–0049` in `gpu/patches/metal2vulkan/` and `0024–0025` in `gpu/patches/reims-vgpu/` continue from upstream's `#1353` sequence and will need renumbering when rebased onto newer upstream commits.
 
 ---
 
@@ -53,10 +53,15 @@ To be explicit about how each change activates:
 - **32 KiB shared-memory overflow with emulated simdgroup (`H13FastBayerProc::generateImbMapPerThreadgroup`):** Spills `Tier::Emulated` per-lane scratch to `PrivateArena` (`PhysicalStorageBuffer`, `Aligned(4)`, `UniformMemory` workgroup barriers/atomics) when static threadgroup memory alone fits within `maxComputeSharedMemorySize` (32 KiB) and only emulated scratch overflows (`32768 + 640 = 33408 > 32768` on 16-wide Mali). No runtime ABI or shader cache codec changes.
 - **Render pipeline refusal diagnostics:** Appends numeric `MTLPixelFormat` attachment IDs (no guest names) to refused render pipeline logs.
 
-### WP-6 — Eliminate Duplicate Pass-Start `ALL_COMMANDS` Barriers & Narrow Attachment Stages
+### WP-6 — Eliminate Duplicate Pass-Start `ALL_COMMANDS` Barriers & Narrow Attachment Stages (`fcb7547`)
 - **Patch:** `metal2vulkan/0048`
 - Tracks `Building::clean_after_barrier` (set only when `PassHomeBarriers` emits a full `-> ALL_COMMANDS` barrier with no trailing copies, and automatically cleared on every `Building::current()` call). Consecutive render passes skip the duplicate `ALL_COMMANDS -> ALL_COMMANDS` global memory barrier at pass start and emit only a `NONE -> attachment` layout transition.
 - Narrows attachment enter/leave layout transitions to exact `COLOR_ATTACHMENT_OUTPUT` / `EARLY_FRAGMENT_TESTS | LATE_FRAGMENT_TESTS` stages (so entering a pass no longer blocks Mali's Vertex/Tiler queue) and excludes `COMPUTE_SHADER` from `PassHomeBarriers` `src_stage_mask`.
+
+### WP-7 — Background Hidden-Surface Pacing & `heap_image_requirements` Cache
+- **Files / Patch:** `gpu/host/display_out.hpp`, `gpu/host/gpu-host.cpp`, `metal2vulkan/0049`
+- **Background power fix:** When the Android app has no surface (`!display_out_->showing()` after having been shown at least once), `gpu-host` paces hidden `present()` calls to `500 ms` (`≤ 2 FPS`) via a condition variable (`showing_changed_`) that wakes immediately (`0 ms`) when the user returns to the foreground. Prevents `backboardd` from spinning `11–40 CBs/s` in the background.
+- **Heap requirements cache:** Adds a bounded 2,048-entry `Core::heap_req_cache` in `metal2vulkan-runtime` so `Device::new_heap_texture` reuses the `VkMemoryRequirements` already queried by `heap_texture_size_and_align` instead of issuing duplicate Vulkan driver queries.
 
 ---
 
@@ -106,9 +111,12 @@ adb shell "run-as dev.idroid.mt6993 sh -c '
 ### On-Device Live iOS Telemetry (MT6993 / Mali-G1-Ultra `r54p1`, 1260×2800 @ 120 Hz)
 - **Camera compute refusals (WP-5):** `rwppCornerResponseShort` `1 → 0`; `H13FastBayerProc::generateImbMapPerThreadgroup` `1 → 0` (0 `VK_ERROR_DEVICE_LOST`).
 - **Display pacing (WP-1):** Up to **118 FPS** (`0 dropped`) on light UI drags.
-- **Render-pass barrier narrowing (WP-6 vs WP-5.1):**
-  - Session average swap-to-picture median latency: **`17.7 ms`** (initial baseline) → **`15.1 ms`** (WP-5.1, 57 samples) → **`11.2 ms`** (WP-6, 100 samples; **`5.6 ms`** on smooth 93 FPS segments, below the `6.25 ms` 120 Hz target).
+- **Render-pass barrier narrowing & 1% Low tuning (WP-6 / WP-7 + `--surface-ram 512 --frame-hint-cap 5`):**
+  - Session average swap-to-picture median latency: **`17.7 ms`** (initial baseline) → **`15.1 ms`** (WP-5.1, 57 samples) → **`11.2 ms`** (WP-6, 100 samples) → **`8.9 ms`** (with `512 MiB` surface RAM + `5`-thread ADPF cap; **`6.0 ms`** on light drags).
+  - 1% Low spikes (`max_longest_ms` / `p99 delivery`): **`214.1 ms` / `197 ms`** (at `1024 MiB` / `32` threads) → **`70.8 ms` / `53 ms`** (115 FPS swipe `p99 = 3–6 ms`).
   - Heavy `backboardd` burst throughput: WP-5.1 hit `904.4 ms/s` (longest `23.4 ms`) at `1,845 render passes / 11,417 draws / 162 compute encoders`; WP-6 ran `2,807 render passes / 23,311 draws / 1,049 compute encoders` in **`797.0 ms/s`** (longest `15.4 ms`, 83 FPS).
+- **Background hidden-surface pacing (WP-7):**
+  - While backgrounded (`the app has no surface`), `backboardd` dropped from **`11–40 CBs/s`** (`54.1 mAh` in 1m 52s) to **`2 CBs in 8.20 s`** (`0.9 ms` CPU, `6.9 ms` GPU — **~99% reduction**), resuming immediately to `83 FPS` (`p99 = 4 ms`) on foreground return.
 
 ---
 

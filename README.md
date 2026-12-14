@@ -27,14 +27,17 @@ All GPU/runtime changes (**WP-2 ~ WP-6**) are capability-driven via standard Vul
 | **WP-4 / 4.2** | `gpu/patches/metal2vulkan/0045-*`, `0047-*` | Backs `MTLStorageModeMemoryless` with `TRANSIENT_ATTACHMENT` + `LAZILY_ALLOCATED` tile RAM on Mali, and restricts deferred secondary command buffers (`STORE_OP_DONT_CARE`) strictly to transient memoryless passes so regular CoreAnimation passes stay on fast primary command buffers. |
 | **WP-5** | `gpu/patches/metal2vulkan/0046-*`, `gpu/patches/reims-vgpu/0025-*` | Fixes two `cameracaptured` compute refusals on Mali: formatless integer (`Sint`/`Uint`) storage texture slice writes (`rwppCornerResponseShort`) and 32 KiB shared-memory overflow from emulated simdgroup scratch via `PrivateArena` spill (`H13FastBayerProc::generateImbMapPerThreadgroup`); logs numeric attachment formats on refused render pipelines. |
 | **WP-6** | `gpu/patches/metal2vulkan/0048-*` | Skips duplicate `ALL_COMMANDS → ALL_COMMANDS` pass-start memory barriers immediately after `PassHomeBarriers`, narrows attachment enter/leave transitions to `COLOR_ATTACHMENT_OUTPUT` / `EARLY\|LATE_FRAGMENT_TESTS` (unblocking Mali's Vertex/Tiler queue), and excludes `COMPUTE_SHADER` from `PassHomeBarriers` `src_stage_mask`. |
+| **WP-7** | `gpu/patches/metal2vulkan/0049-*`, `gpu/host/display_out.hpp`, `gpu/host/gpu-host.cpp` | Caches `heap_image_requirements` (bounded 2,048-entry map) to avoid duplicate Mali Vulkan format/memory-requirement queries between `heap_texture_size_and_align` and `new_heap_texture`; paces hidden background `present()` calls to `500 ms` (`≤ 2 FPS`) when the Android app has no surface (waking immediately on resume), cutting background `backboardd` rendering by ~99%. |
 | **Fork App** | `app/src/dev/idroid/panel/UpdateCheck.java` | Points in-app update checks to `520Yui940/iDroid` instead of upstream `tiann/iDroid`; Pre-release APKs use side-by-side package ID `dev.idroid.mt6993` (**iDroid MT6993**) so official `dev.idroid.panel` and its firmware stay untouched. |
 
 ## Measured on MT6993 / Mali-G1-Ultra (1260×2800 @ 120 Hz)
 
-| Metric (`gpu-host.log`, live iOS) | Initial Baseline | WP-5.1 | **WP-6 (Current)** |
+| Metric (`gpu-host.log`, live iOS) | Initial Baseline | WP-5.1 | **WP-6 / WP-7 + `512 MiB` / `5-thread` ADPF** |
 |---|---|---|---|
-| Session avg swap-to-picture median | `17.7 ms` | `15.1 ms` | **`11.2 ms`** (`5.6 ms` on 93 FPS segments, peak **118 FPS / 0 dropped**) |
+| Session avg swap-to-picture median | `17.7 ms` | `15.1 ms` | **`8.9 ms`** (`6.0 ms` on light drags, peak **118 FPS / 0 dropped**) |
+| 1% Low spike (`max_longest_ms` / `p99 delivery`) | `214.1 ms` / `197 ms` | `133.5 ms` | **`70.8 ms` / `53 ms`** (115 FPS swipe `p99 = 3–6 ms`) |
 | Heavy `backboardd` burst GPU time | `907.8 ms/s` | `904.4 ms/s` (`23.4 ms` max @ `1,845` passes / `11,417` draws) | **`797.0 ms/s`** (`15.4 ms` max @ `2,807` passes / `23,311` draws, 83 FPS) |
+| Background hidden (`no surface`) rendering | `11–40 CBs/s` (`54 mAh / 2 min`) | `11–40 CBs/s` | **`2 CBs in 8.20 s`** (`0.9 ms` CPU, `6.9 ms` GPU — **-99%**) |
 | `cameracaptured` compute refusals (`rwppCornerResponseShort`, `H13FastBayerProc`) | `2` | `0` | **`0`** (`0` `VK_ERROR_DEVICE_LOST`) |
 
 ## Known Remaining Gaps / 已知未解决项
