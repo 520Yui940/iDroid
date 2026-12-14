@@ -44,7 +44,11 @@ All GPU/runtime changes (**WP-2 ~ WP-6**) are capability-driven via standard Vul
 
 - `fragmentTransformYUV` (`MTLPixelFormat` 546 / `RGB10_420_2P_PACKED`) and `StyleEngine::Apply` (`Feature::ArgumentBufferTextures`) remain unsupported upstream.
 - `cnnConvWinograd_8x8_3x3_32x32_256` (Camera MPS post-processing) requires `VK_KHR_maintenance8`, which Mali `r54p1` does not expose.
-- Pre-release APKs repacked on Windows bundle upstream `v0.6` `libfwprep.so` / `libikernel.so` / `ISP.mediacapture` (`Back Ultra Wide Camera` disabled for compatibility; set iOS language manually in iOS Settings).
+- Pre-release APKs repacked on Windows bundle upstream `v0.6` `libfwprep.so` / `libikernel.so` / `ISP.mediacapture` / `reims-graphics.bundle`:
+  - `Back Ultra Wide Camera` is disabled for compatibility, and iOS language must be set manually in iOS Settings.
+  - **Built-in iOS Screen Recording crashes after the 3-2-1 countdown** (`-[IOSurfaceSharedEventListener dispatchQueue]: unrecognized selector`, fixed upstream in PR `#1326` inside `reims-graphics.bundle`, which requires macOS/Apple SDK to rebuild) and can leave `mediaplaybackd` spinning at ~98% CPU (causing SoC temps to jump ~15 °C and triggering thermal throttling). **Workaround:** use Android's native screen recorder instead; if triggered accidentally, swipe away and restart iDroid MT6993.
+  - **Files.app** local file persistence is an upstream `ikernel` / `fileproviderd` limitation.
+  - **Battery tip:** For unplugged use, switching Refresh Rate to **60 Hz** in Settings (long-press app icon → Settings) significantly reduces GPU/CPU power draw.
 - Full build/test/telemetry commands and patch details: **[docs/gpu/mt6993-mali-g1-ultra.md](docs/gpu/mt6993-mali-g1-ultra.md)**.
 
 ---
