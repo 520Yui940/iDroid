@@ -1,59 +1,56 @@
-<h1 align="center">iDroid — MT6993 / Mali-G1-Ultra Fork</h1>
+<h1 align="center">iDroid — 天玑 9500 (MT6993) / Mali-G1-Ultra 适配版</h1>
 
 <p align="center">
-  Experimental fork of <a href="https://github.com/tiann/iDroid">tiann/iDroid</a> adapted for
-  <strong>MediaTek Dimensity 9500 (MT6993) / ARM Mali-G1-Ultra MC12</strong>.<br>
-  基于 <a href="https://github.com/tiann/iDroid">tiann/iDroid</a> 的联发科天玑 9500（MT6993）/ ARM Mali-G1-Ultra 实验性适配分支。
+  基于 <a href="https://github.com/tiann/iDroid">tiann/iDroid</a> 的个人实验性分支，专注 <strong>联发科天玑 9500（MT6993）/ ARM Mali-G1-Ultra MC12</strong> 的 <strong>iPhone（iOS 27）</strong> 渲染性能、120 Hz 刷新率、相机管线与功耗优化。<br>
+  <em>Experimental fork of <a href="https://github.com/tiann/iDroid">tiann/iDroid</a> for MediaTek Dimensity 9500 (MT6993) / ARM Mali-G1-Ultra MC12 (iPhone / iOS 27).</em>
 </p>
 
 <p align="center">
-  <a href="https://github.com/520Yui940/iDroid/releases">Download Fork APK (Pre-releases)</a> ·
-  <a href="docs/gpu/mt6993-mali-g1-ultra.md">Technical Notes & Build/Test Commands</a> ·
-  <a href="docs/gpu/README.md">GPU Docs</a> ·
-  <a href="https://github.com/tiann/iDroid">Upstream iDroid</a>
+  <a href="https://github.com/520Yui940/iDroid/releases">下载适配版 APK (Pre-releases)</a> ·
+  <a href="docs/gpu/mt6993-mali-g1-ultra.md">英文技术文档 & 编译/测试命令</a> ·
+  <a href="docs/gpu/README.md">GPU 文档索引</a> ·
+  <a href="https://github.com/tiann/iDroid">上游原版 iDroid</a>
 </p>
 
 ---
 
-## What Changed in This Fork / 改了哪里
+## 本分支改了哪里（文件级对照）
 
-All GPU/runtime changes (**WP-2 ~ WP-6**) are capability-driven via standard Vulkan queries (no SoC/vendor hardcoding). App/host changes (**WP-1**, **UpdateCheck**) apply to this fork's APK (`--frame-hint-cap N` is opt-in).
+GPU 运行时与着色器翻译改动（**WP-2 ~ WP-7**）均基于标准 Vulkan 能力探测启用，不硬编码特定机型；App 侧与宿主参数改动（**WP-1**、`UpdateCheck`、仅保留 iPhone 设备）面向本分支 APK 生效（`--frame-hint-cap N` 为可选命令行参数）。
 
-| Stage | Exact Files / Patches | What It Changes / 解决的问题 |
+| 阶段 | 修改的文件 / 补丁 | 解决的问题 |
 |---|---|---|
-| **WP-1** | `app/AndroidManifest.xml`, `app/jni/display.c`, `app/src/dev/idroid/panel/PanelView.java`, `gpu/host/frame_hint.hpp`, `gpu/host/gpu-host.cpp` | Marks `appCategory="game"` and requests `FIXED_SOURCE` 120 Hz on `Surface` / `ASurfaceTransaction` to prevent OEM 60 Hz caps; adds `--frame-hint-cap N` for MediaTek PowerHAL's 5-thread ADPF session cap. |
-| **WP-2** | `gpu/patches/metal2vulkan/0043-*`, `gpu/patches/reims-vgpu/0024-*` | Unlocks Vulkan Dynamic Rendering via `VK_EXT_shader_tile_image` even when `VK_EXT_attachment_feedback_loop_layout` is absent (Mali `r54p1`). |
-| **WP-3** | `gpu/patches/metal2vulkan/0044-*` | Adds a 128-bit digest in `HostOvers` to skip redundant `OverCause::HostMemory` copies and narrows `Coherence` flush/invalidate ranges. |
-| **WP-4 / 4.2** | `gpu/patches/metal2vulkan/0045-*`, `0047-*` | Backs `MTLStorageModeMemoryless` with `TRANSIENT_ATTACHMENT` + `LAZILY_ALLOCATED` tile RAM on Mali, and restricts deferred secondary command buffers (`STORE_OP_DONT_CARE`) strictly to transient memoryless passes so regular CoreAnimation passes stay on fast primary command buffers. |
-| **WP-5** | `gpu/patches/metal2vulkan/0046-*`, `gpu/patches/reims-vgpu/0025-*` | Fixes two `cameracaptured` compute refusals on Mali: formatless integer (`Sint`/`Uint`) storage texture slice writes (`rwppCornerResponseShort`) and 32 KiB shared-memory overflow from emulated simdgroup scratch via `PrivateArena` spill (`H13FastBayerProc::generateImbMapPerThreadgroup`); logs numeric attachment formats on refused render pipelines. |
-| **WP-6** | `gpu/patches/metal2vulkan/0048-*` | Skips duplicate `ALL_COMMANDS → ALL_COMMANDS` pass-start memory barriers immediately after `PassHomeBarriers`, narrows attachment enter/leave transitions to `COLOR_ATTACHMENT_OUTPUT` / `EARLY\|LATE_FRAGMENT_TESTS` (unblocking Mali's Vertex/Tiler queue), and excludes `COMPUTE_SHADER` from `PassHomeBarriers` `src_stage_mask`. |
-| **WP-7** | `gpu/patches/metal2vulkan/0049-*`, `gpu/host/display_out.hpp`, `gpu/host/gpu-host.cpp` | Caches `heap_image_requirements` (bounded 2,048-entry map) to avoid duplicate Mali Vulkan format/memory-requirement queries between `heap_texture_size_and_align` and `new_heap_texture`; paces hidden background `present()` calls to `500 ms` (`≤ 2 FPS`) when the Android app has no surface (waking immediately on resume), cutting background `backboardd` rendering by ~99%. |
-| **Fork App** | `app/src/dev/idroid/panel/UpdateCheck.java` | Points in-app update checks to `520Yui940/iDroid` instead of upstream `tiann/iDroid`; Pre-release APKs use side-by-side package ID `dev.idroid.mt6993` (**iDroid MT6993**) so official `dev.idroid.panel` and its firmware stay untouched. |
+| **WP-1** | `app/AndroidManifest.xml`、`app/jni/display.c`、`PanelView.java`、`gpu/host/frame_hint.hpp`、`gpu-host.cpp` | 标记 `appCategory="game"` 并在 `Surface` / `ASurfaceTransaction` 请求 `FIXED_SOURCE` 120 Hz，避免 OEM 强锁 60 Hz；为 `gpu-host` 新增 `--frame-hint-cap N` 以适配天玑 PowerHAL 5 线程 ADPF 上限。 |
+| **WP-2** | `gpu/patches/metal2vulkan/0043-*`、`gpu/patches/reims-vgpu/0024-*` | 在缺少 `VK_EXT_attachment_feedback_loop_layout` 的驱动（Mali `r54p1`）上，通过 `VK_EXT_shader_tile_image` 解锁 Vulkan Dynamic Rendering。 |
+| **WP-3** | `gpu/patches/metal2vulkan/0044-*` | 在 `HostOvers` 中加入 128-bit 内容摘要以跳过未变化的 `HostMemory` 重复拷贝，并收窄 `Coherence` flush/invalidate 范围以降低显存带宽。 |
+| **WP-4 / 4.2** | `gpu/patches/metal2vulkan/0045-*`、`0047-*` | 将 `MTLStorageModeMemoryless` 映射到 Mali 的 `TRANSIENT_ATTACHMENT` + `LAZILY_ALLOCATED` 片上 Tile 内存；将延迟副命令缓冲（`STORE_OP_DONT_CARE`）严格限定在真正的 transient memoryless pass 上，常规 CoreAnimation pass 保持走高速主命令缓冲。 |
+| **WP-5** | `gpu/patches/metal2vulkan/0046-*`、`gpu/patches/reims-vgpu/0025-*` | 修复 Mali 上两条 `cameracaptured` 计算管线拒绝：`rwppCornerResponseShort`（无格式整型 `Sint`/`Uint` 存储纹理切片写入）与 `H13FastBayerProc::generateImbMapPerThreadgroup`（模拟 simdgroup 草稿溢出 32 KiB 共享内存，溢出到 `PrivateArena`）；为被拒渲染管线补充数字附件格式日志。 |
+| **WP-6** | `gpu/patches/metal2vulkan/0048-*` | 跳过紧跟 `PassHomeBarriers` 之后的重复 `ALL_COMMANDS → ALL_COMMANDS` pass 起始全局内存屏障；将附件进出布局转换收窄到 `COLOR_ATTACHMENT_OUTPUT` / `EARLY\|LATE_FRAGMENT_TESTS`（不再阻塞 Mali Vertex/Tiler 队列），并在 `PassHomeBarriers` 源阶段排除 `COMPUTE_SHADER`。 |
+| **WP-7** | `gpu/patches/metal2vulkan/0049-*`、`gpu/host/display_out.hpp`、`gpu/host/gpu-host.cpp` | 为 `heap_image_requirements` 增加 2,048 条有界缓存，避免重复查询 Mali 驱动；当 App 切到后台无画面（`the app has no surface`）时自动将 `present()` 限频至 `500 ms`（≤ 2 FPS）并在切回前台时 0 ms 秒醒，实测后台渲染功耗下降约 **99%**。 |
+| **Fork App** | `UpdateCheck.java`、`Device.java`、`Gpu.java`、`values*/strings.xml` | 应用内更新源改指本仓库 `520Yui940/iDroid`（不拉原版覆盖）；设备列表仅保留 **iPhone 14（iOS 27.2.1）** 并裁掉 macOS/Watch 驱动包；设置页新增明确的 **120 Hz** 刷新率选项（自动 / 120 Hz / 60 Hz / 30 Hz）；预发布 APK 使用独立包名 `dev.idroid.mt6993`（**iDroid MT6993**），可与官方 `dev.idroid.panel` 并存不覆盖旧固件。 |
 
-## Measured on MT6993 / Mali-G1-Ultra (1260×2800 @ 120 Hz)
+## 真机实测数据（天玑 9500 / Mali-G1-Ultra，1260×2800 @ 120 Hz）
 
-| Metric (`gpu-host.log`, live iOS) | Initial Baseline | WP-5.1 | **WP-6 / WP-7 + `512 MiB` / `5-thread` ADPF** |
+| 实测指标（`gpu-host.log`） | 初始基线 | WP-5.1 | **WP-6 / WP-7 + `512 MiB` / `5 线程` ADPF** |
 |---|---|---|---|
-| Session avg swap-to-picture median | `17.7 ms` | `15.1 ms` | **`8.9 ms`** (`6.0 ms` on light drags, peak **118 FPS / 0 dropped**) |
-| 1% Low spike (`max_longest_ms` / `p99 delivery`) | `214.1 ms` / `197 ms` | `133.5 ms` | **`70.8 ms` / `53 ms`** (115 FPS swipe `p99 = 3–6 ms`) |
-| Heavy `backboardd` burst GPU time | `907.8 ms/s` | `904.4 ms/s` (`23.4 ms` max @ `1,845` passes / `11,417` draws) | **`797.0 ms/s`** (`15.4 ms` max @ `2,807` passes / `23,311` draws, 83 FPS) |
-| Background hidden (`no surface`) rendering | `11–40 CBs/s` (`54 mAh / 2 min`) | `11–40 CBs/s` | **`2 CBs in 8.20 s`** (`0.9 ms` CPU, `6.9 ms` GPU — **-99%**) |
-| `cameracaptured` compute refusals (`rwppCornerResponseShort`, `H13FastBayerProc`) | `2` | `0` | **`0`** (`0` `VK_ERROR_DEVICE_LOST`) |
+| 全程平均帧中位延迟 (`avg_median_ms`) | `17.7 ms` | `15.1 ms` | **`8.9 ms`**（轻滑 `6.0 ms`，峰值 **118 FPS / 0 掉帧**） |
+| 1% Low 极端尖峰 (`max_longest` / `p99 delivery`) | `214.1 ms` / `197 ms` | `133.5 ms` | **`70.8 ms` / `53 ms`**（115 FPS 滑动段 `p99 = 3–6 ms`） |
+| 重负载 `backboardd` 渲染吞吐 | `907.8 ms/s` | `904.4 ms/s`（峰值 `23.4 ms` @ `1,845` pass / `11,417` draw） | **`797.0 ms/s`**（峰值 `15.4 ms` @ `2,807` pass / `23,311` draw，83 FPS） |
+| 切后台无画面渲染（`no surface`） | `11–40 CBs/s`（2 分钟掉 `54 mAh`） | `11–40 CBs/s` | **8.20 秒仅 `2` 帧**（CPU `0.9 ms`、GPU `6.9 ms` —— **-99%**） |
+| 相机计算管线拒绝（`rwppCornerResponseShort`、`H13FastBayerProc`） | `2` | `0` | **`0`**（0 次 `VK_ERROR_DEVICE_LOST`） |
 
-## Known Remaining Gaps / 已知未解决项
+## 已知问题与使用建议
 
-- `fragmentTransformYUV` (`MTLPixelFormat` 546 / `RGB10_420_2P_PACKED`) and `StyleEngine::Apply` (`Feature::ArgumentBufferTextures`) remain unsupported upstream.
-- `cnnConvWinograd_8x8_3x3_32x32_256` (Camera MPS post-processing) requires `VK_KHR_maintenance8`, which Mali `r54p1` does not expose.
-- Pre-release APKs repacked on Windows bundle upstream `v0.6` `libfwprep.so` / `libikernel.so` / `ISP.mediacapture` / `reims-graphics.bundle`:
-  - `Back Ultra Wide Camera` is disabled for compatibility, and iOS language must be set manually in iOS Settings.
-  - **Built-in iOS Screen Recording crashes after the 3-2-1 countdown** (`-[IOSurfaceSharedEventListener dispatchQueue]: unrecognized selector`, fixed upstream in PR `#1326` inside `reims-graphics.bundle`, which requires macOS/Apple SDK to rebuild) and can leave `mediaplaybackd` spinning at ~98% CPU (causing SoC temps to jump ~15 °C and triggering thermal throttling). **Workaround:** use Android's native screen recorder instead; if triggered accidentally, swipe away and restart iDroid MT6993.
-  - **Files.app** local file persistence is an upstream `ikernel` / `fileproviderd` limitation.
-  - **Battery tip:** For unplugged use, switching Refresh Rate to **60 Hz** in Settings (long-press app icon → Settings) significantly reduces GPU/CPU power draw.
-- Full build/test/telemetry commands and patch details: **[docs/gpu/mt6993-mali-g1-ultra.md](docs/gpu/mt6993-mali-g1-ultra.md)**.
+- **切勿点击 iOS 内置屏幕录制**：本分支 Windows 重打包的 APK 沿用了上游 `v0.6` 的 `reims-graphics.bundle`（缺少需 macOS 编译的 PR `#1326` 修复），录屏 3-2-1 倒数结束后会触发 `-[IOSurfaceSharedEventListener dispatchQueue]: unrecognized selector` 导致重启，并可能使 `mediaplaybackd` 卡入 ~98% 单核死循环导致发热降频。**请使用安卓自带录屏**；如误触，从最近任务划掉重启 App 即可恢复。
+- **文件管理器（Files.app）**：本地文件无法保留属于上游 `ikernel` / `fileproviderd` 限制。
+- **上游未支持的 3 项 GPU 特性**：`fragmentTransformYUV`（`MTLPixelFormat 546`）、`StyleEngine::Apply`（`ArgumentBufferTextures`）、以及相机 MPS 后处理 `cnnConvWinograd_8x8_3x3_32x32_256`（需要 Mali `r54p1` 未暴露的 `VK_KHR_maintenance8`）。
+- **首次进入 iOS 切中文**：因随包 `libfwprep.so` 为 `v0.6`（不含自动同步系统语言命令），请在 iOS 里进入 **Settings → General → Language & Region** 手动添加简体中文。
+- **不插电省电 & 稳帧建议**：长按桌面 **iDroid MT6993** 图标 → **设置 → 刷新率切 `60 Hz`**（必要时将显示质量降一档），可把前台 GPU/CPU 功耗大致减半，并显著减少桌面文件夹重模糊动画掉帧。
+- 详细英文技术说明、可复现编译/单测/遥测命令见 **[docs/gpu/mt6993-mali-g1-ultra.md](docs/gpu/mt6993-mali-g1-ultra.md)**。
 
 ---
 
-## About Upstream iDroid
+## About Upstream iDroid / 关于上游原版 iDroid
 
 iDroid runs an unmodified iOS system on Android — up to the Home Screen and apps — natively
 on your phone's arm64 CPU, inside an ordinary app, without root or flashing. There is no CPU
