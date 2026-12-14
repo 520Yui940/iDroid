@@ -35,6 +35,7 @@ public final class MainActivity extends Activity {
     private volatile long guestAt;   // when iOS's last came
     private PanelView panel;
     private GuestQuickActions quickActions;
+    private PerfHud perfHud;
     private HomeReady homeReady;
     private Kernel.EndListener end;  // Kernel.onEnd while this activity is the one
     private boolean watch;
@@ -125,6 +126,7 @@ public final class MainActivity extends Activity {
         applyImmersiveMode();
         if (Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (Build.VERSION.SDK_INT >= 33) takeBack();
+        perfHud = new PerfHud(this);
         if (!watch) Installer.recover(this);
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
         if (device == Device.PHONE) quickActions = new GuestQuickActions(this);
@@ -451,6 +453,7 @@ public final class MainActivity extends Activity {
         super.onPictureInPictureModeChanged(small, config);
         if (panel == null) return;
         if (quickActions != null) quickActions.setActive(resumed && !small);
+        if (perfHud != null) perfHud.setActive(resumed && !small);
         // The panel and audio stay connected until onStop. Release capture while minimized.
         if (small) {
             panel.cancelTouches();
@@ -472,6 +475,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         if (quickActions != null) quickActions.setActive(!isInPictureInPictureMode());
+        if (perfHud != null) perfHud.setActive(!isInPictureInPictureMode());
         if (panel != null && !isInPictureInPictureMode()) openCameraLink();
         updatePip();
         WindowBrightness.apply(this);
@@ -485,6 +489,7 @@ public final class MainActivity extends Activity {
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         pendingQuickActions = false;
         if (quickActions != null) quickActions.setActive(false);
+        if (perfHud != null) perfHud.setActive(false);
         super.onPause();
     }
 

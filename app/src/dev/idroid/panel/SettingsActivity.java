@@ -234,6 +234,13 @@ public final class SettingsActivity extends Activity {
         Gpu.RefreshMode refresh = Gpu.RefreshMode.current(this);
         LinearLayout rate = group(null);
         row(rate, getString(R.string.settings_refresh), getString(refresh.detail), v -> chooseRefreshMode(refresh));
+        boolean hudOn = PerfHud.enabled(this);
+        ui.switchRow(rate, getString(R.string.settings_perf_hud),
+                getString(hudOn ? R.string.settings_perf_hud_on : R.string.settings_perf_hud_off), hudOn,
+                (button, checked) -> {
+                    PerfHud.setEnabled(this, checked);
+                    button.post(this::render);
+                });
         ui.footer(rate, Device.current(this).words(getString(R.string.display_next_boot)));
         if (Gpu.carriesTurnip(this)) {
             Gpu.TurnipMode mode = Gpu.TurnipMode.current(this);
