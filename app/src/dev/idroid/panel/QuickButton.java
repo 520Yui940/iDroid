@@ -3,64 +3,106 @@ package dev.idroid.panel;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.graphics.drawable.Drawable;
+import android.graphics.Rect;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.view.DisplayCutout;
+import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
-import android.widget.ImageButton;
+import java.util.Collections;
 
-/** Only the button takes touches. The rest of this layer lets them reach the panel. */
+/**
+ * Edge-docked game-assistant style handle bar.
+ * - Sits flush on the left/right screen edge (5dp visible pill inside a 22dp touch target)
+ *   so it never covers iOS icons.
+ * - Registers SystemGestureExclusionRects so swiping inward opens the panel instead of Android Back.
+ * - Swipe inward or tap -> open quick panel; long-press -> open Settings directly;
+ *   drag vertically -> adjust height along the edge (drag across center -> switch side).
+ */
 final class QuickButton extends FrameLayout {
     static final String ENABLED = "quick-actions-button";
     private static final String RIGHT = "quick-actions-right", HEIGHT = "quick-actions-height";
-    private static final float IDLE_ALPHA = 0.62f;
-    private static final long LONG_PRESS_MS = 450;
+    private static final float IDLE_ALPHA = 0.50f;
+    private static final long LONG_PRESS_MS = 420;
+
     private final SharedPreferences prefs;
-    private final ImageButton button;
-    private final Runnable onLongPress;
-    private final int margin, slop;
-    private boolean right, tracking, dragging, longPressed;
-    private float height, downX, downY;
-    private int startX, startY, x, y;
+    private final FrameLayout hitArea;
+    private final View pill;
+    private final Runnable onOpen, onLongPress;
+    private final int hitW, hitH, pillW, pillH, vMargin, tapSlop, swipeTrigger;
+    private final Rect exclusionRect = new Rect();
+
+    private boolean right;
+    private float height;
+    private boolean tracking, dragging, triggered;
+    private float downX, downY;
+    private int startY, dragY;
     private final Runnable fireLongPress;
 
-    QuickButton(Context context, SharedPreferences prefs, Drawable background, Runnable show, Runnable onLongPress) {
+    QuickButton(Context context, SharedPreferences prefs, Runnable onOpen, Runnable onLongPress) {
         super(context);
         this.prefs = prefs;
+        this.onOpen = onOpen;
         this.onLongPress = onLongPress;
         right = prefs.getBoolean(RIGHT, true);
-        height = prefs.getFloat(HEIGHT, .55f);
-        float density = getResources().getDisplayMetrics().density;
-        margin = Math.round(12 * density);
-        slop = ViewConfiguration.get(context).getScaledTouchSlop();
-        button = new ImageButton(context);
+        height = prefs.getFloat(HEIGHT, 0.42f);
+
+        float d = getResources().getDisplayMetrics().density;
+        hitW = Math.round(22 * d);
+        hitH = Math.round(72 * d);
+        pillW = Math.round(5 * d);
+        pillH = Math.round(52 * d);
+        vMargin = Math.round(24 * d);
+        tapSlop = Math.round(14 * d);
+        swipeTrigger = Math.round(18 * d);
+
+        hitArea = new FrameLayout(context);
+        hitArea.setContentDescription(context.getString(R.string.nav_title));
+        hitArea.setAlpha(IDLE_ALPHA);
+
+        pill = new View(context);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xeeffffff);
+        bg.setStroke(Math.max(1, Math.round(0.75f * d)), 0x66000000);
+        bg.setCornerRadius(pillW);
+        pill.setBackground(bg);
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(pillW, pillH);
+        lp.gravity = Gravity.CENTER_VERTICAL | (right ? Gravity.END : Gravity.START);
+        int edgeInset = Math.round(2 * d);
+        lp.leftMargin = right ? 0 : edgeInset;
+        lp.rightMargin = right ? edgeInset : 0;
+        hitArea.addView(pill, lp);
+
         fireLongPress = () -> {
-            if (!tracking || dragging) return;
-            longPressed = true;
+            if (!tracking || dragging || triggered) return;
+            triggered = true;
             tracking = false;
-            button.setAlpha(IDLE_ALPHA);
-            button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            hitArea.setAlpha(IDLE_ALPHA);
+            hitArea.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             if (onLongPress != null) onLongPress.run();
         };
-        button.setBackground(background);
-        button.setImageResource(R.drawable.nav_assist);
-        button.setScaleType(ImageButton.ScaleType.CENTER);
-        button.setAlpha(IDLE_ALPHA);
-        button.setContentDescription(context.getString(R.string.nav_title));
-        button.setOnClickListener(v -> show.run());
-        button.setOnTouchListener(this::touch);
-        int size = Math.round(44 * density);
-        addView(button, size, size);
+
+        hitArea.setOnTouchListener(this::onTouchHandle);
+        addView(hitArea, hitW, hitH);
+    }
+
+    private void syncPillSide() {
+        float d = getResources().getDisplayMetrics().density;
+        int edgeInset = Math.round(2 * d);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pill.getLayoutParams();
+        lp.gravity = Gravity.CENTER_VERTICAL | (right ? Gravity.END : Gravity.START);
+        lp.leftMargin = right ? 0 : edgeInset;
+        lp.rightMargin = right ? edgeInset : 0;
+        pill.setLayoutParams(lp);
     }
 
     void attach(ViewGroup parent) {
-        // 和 iPad 缩放按钮一样，第一指所在的视图接收整组手势，防止第二指抢走触摸。
         parent.setMotionEventSplittingEnabled(false);
         setMotionEventSplittingEnabled(false);
         int fill = ViewGroup.LayoutParams.MATCH_PARENT;
@@ -69,89 +111,109 @@ final class QuickButton extends FrameLayout {
 
     @SuppressWarnings("deprecation")
     @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
-        int l = insets.getStableInsetLeft(), t = insets.getStableInsetTop();
-        int r = insets.getStableInsetRight(), b = insets.getStableInsetBottom();
+        int t = insets.getStableInsetTop(), b = insets.getStableInsetBottom();
         DisplayCutout cut = Build.VERSION.SDK_INT >= 28 ? insets.getDisplayCutout() : null;
         if (cut != null) {
-            l = Math.max(l, cut.getSafeInsetLeft());
             t = Math.max(t, cut.getSafeInsetTop());
-            r = Math.max(r, cut.getSafeInsetRight());
             b = Math.max(b, cut.getSafeInsetBottom());
         }
-        if (Build.VERSION.SDK_INT >= 29) {
-            l = Math.max(l, insets.getSystemGestureInsets().left);
-            r = Math.max(r, insets.getSystemGestureInsets().right);
-        }
-        setPadding(l + margin, t + margin, r + margin, b + margin);
+        // Zero horizontal padding so the bar sits truly flush on the physical screen edge.
+        setPadding(0, t + vMargin, 0, b + vMargin);
         return insets;
     }
 
-    private int travelX() { return Math.max(0, getWidth() - getPaddingLeft() - getPaddingRight() - button.getMeasuredWidth()); }
-    private int travelY() { return Math.max(0, getHeight() - getPaddingTop() - getPaddingBottom() - button.getMeasuredHeight()); }
+    private int travelY() {
+        return Math.max(0, getHeight() - getPaddingTop() - getPaddingBottom() - hitH);
+    }
 
     @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
-        int left = getPaddingLeft() + (dragging ? Math.min(x, travelX()) : right ? travelX() : 0);
-        int top = getPaddingTop() + (dragging ? Math.min(y, travelY()) : Math.round(height * travelY()));
-        button.layout(left, top, left + button.getMeasuredWidth(), top + button.getMeasuredHeight());
+        int w = getWidth();
+        int left = right ? Math.max(0, w - hitW) : 0;
+        int top = getPaddingTop() + (dragging ? Math.max(0, Math.min(dragY, travelY()))
+                : Math.round(height * travelY()));
+        hitArea.layout(left, top, left + hitW, top + hitH);
+        if (Build.VERSION.SDK_INT >= 29 && getVisibility() == View.VISIBLE && w > 0) {
+            exclusionRect.set(left, top, left + hitW, top + hitH);
+            setSystemGestureExclusionRects(Collections.singletonList(exclusionRect));
+        }
     }
 
     @Override public void onVisibilityAggregated(boolean visible) {
         super.onVisibilityAggregated(visible);
-        if (visible) requestApplyInsets();
-        else {
+        if (visible) {
+            requestApplyInsets();
+            requestLayout();
+        } else {
             removeCallbacks(fireLongPress);
-            tracking = dragging = longPressed = false;
-            button.setAlpha(IDLE_ALPHA);
+            tracking = dragging = triggered = false;
+            hitArea.setAlpha(IDLE_ALPHA);
+            if (Build.VERSION.SDK_INT >= 29) setSystemGestureExclusionRects(Collections.emptyList());
         }
     }
 
-    private boolean touch(View v, MotionEvent event) {
-        int action = event.getActionMasked();
+    private boolean onTouchHandle(View v, MotionEvent e) {
+        int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             tracking = true;
             dragging = false;
-            longPressed = false;
-            v.setAlpha(1f);
-            downX = event.getRawX();
-            downY = event.getRawY();
-            startX = v.getLeft() - getPaddingLeft();
+            triggered = false;
+            v.setAlpha(0.95f);
+            downX = e.getRawX();
+            downY = e.getRawY();
             startY = v.getTop() - getPaddingTop();
+            dragY = startY;
             removeCallbacks(fireLongPress);
             if (onLongPress != null) postDelayed(fireLongPress, LONG_PRESS_MS);
             return true;
         }
         if (!tracking) return true;
-        if (action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_UP) {
-            // A second finger or Android cancelling the gesture restores the last dock.
-            removeCallbacks(fireLongPress);
-            tracking = dragging = longPressed = false;
-            v.setAlpha(IDLE_ALPHA);
-            requestLayout();
+        if (action == MotionEvent.ACTION_MOVE) {
+            float dx = e.getRawX() - downX;
+            float dy = e.getRawY() - downY;
+            float inward = right ? -dx : dx;
+            if (!dragging) {
+                // Swipe inward from the edge -> immediately open quick panel (game-assistant feel).
+                if (inward >= swipeTrigger && Math.abs(dx) > Math.abs(dy) * 1.15f) {
+                    removeCallbacks(fireLongPress);
+                    triggered = true;
+                    tracking = false;
+                    v.setAlpha(IDLE_ALPHA);
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    if (onOpen != null) onOpen.run();
+                    return true;
+                }
+                if (Math.abs(dy) >= tapSlop && Math.abs(dy) >= Math.abs(dx)) {
+                    dragging = true;
+                    removeCallbacks(fireLongPress);
+                }
+            }
+            if (dragging) {
+                dragY = Math.max(0, Math.min(travelY(), startY + Math.round(dy)));
+                int w = getWidth();
+                if (w > 0) {
+                    boolean wantRight = e.getRawX() >= w * 0.5f;
+                    if (wantRight != right) {
+                        right = wantRight;
+                        syncPillSide();
+                    }
+                }
+                requestLayout();
+            }
             return true;
         }
-        float dx = event.getRawX() - downX, dy = event.getRawY() - downY;
-        if (dx * dx + dy * dy > slop * slop) {
-            dragging = true;
-            removeCallbacks(fireLongPress);
-        }
+        removeCallbacks(fireLongPress);
+        v.setAlpha(IDLE_ALPHA);
         if (action == MotionEvent.ACTION_UP) {
-            removeCallbacks(fireLongPress);
-            tracking = false;
-            v.setAlpha(IDLE_ALPHA);
+            if (dragging) {
+                int ty = travelY();
+                if (ty > 0) height = Math.max(0f, Math.min(1f, (float) dragY / ty));
+                prefs.edit().putBoolean(RIGHT, right).putFloat(HEIGHT, height).apply();
+            } else if (!triggered) {
+                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                if (onOpen != null) onOpen.run();
+            }
         }
-        if (!dragging) {
-            if (!tracking && !longPressed) v.performClick();
-            return true;
-        }
-        x = Math.max(0, Math.min(travelX(), startX + Math.round(dx)));
-        y = Math.max(0, Math.min(travelY(), startY + Math.round(dy)));
-        if (!tracking) {
-            // 只保存停靠侧和相对高度，旋转屏幕或改变分屏大小时重新定位。
-            dragging = false;
-            if (travelX() > 0) right = x >= travelX() / 2f;
-            if (travelY() > 0) height = (float)y / travelY();
-            prefs.edit().putBoolean(RIGHT, right).putFloat(HEIGHT, height).apply();
-        }
+        tracking = dragging = triggered = false;
         requestLayout();
         return true;
     }

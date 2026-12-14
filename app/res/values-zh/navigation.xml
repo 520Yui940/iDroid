@@ -16,8 +16,8 @@
     <string name="nav_control_hint">轻点打开控制中心，长按打开通知中心</string>
     <string name="nav_title">客体快捷操作</string>
     <string name="nav_detail">辅助触控、Wi-Fi、定位及客体控制</string>
-    <string name="nav_button">快捷操作悬浮球</string>
-    <string name="nav_button_detail">轻点打开快捷面板，长按直达全局设置，拖动贴边。</string>
+    <string name="nav_button">侧边快捷条</string>
+    <string name="nav_button_detail">紧贴屏幕边缘，往里轻滑或轻点弹出快捷面板，长按直达全局设置，上下拖动调高度。</string>
     <string name="nav_hud_on">性能监控：开</string>
     <string name="nav_hud_off">性能监控：关</string>
     <string name="nav_assist_short">辅助触控</string>

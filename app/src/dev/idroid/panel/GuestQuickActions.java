@@ -58,8 +58,7 @@ final class GuestQuickActions {
     private void updateButton() {
         boolean show = active && !restarting && dialog == null && prefs.getBoolean(QuickButton.ENABLED, true);
         if (show && floating == null) {
-            floating = new QuickButton(activity, prefs, background(22, 0xbc586273, 0xcc19212d),
-                    this::show, this::openSettings);
+            floating = new QuickButton(activity, prefs, this::show, this::openSettings);
             floating.attach(activity.findViewById(android.R.id.content));
         }
         if (floating != null) floating.setVisibility(show ? View.VISIBLE : View.GONE);
@@ -87,8 +86,8 @@ final class GuestQuickActions {
     }
 
     private LinearLayout.LayoutParams cell() {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(100), dp(54));
-        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(118), dp(52));
+        lp.setMargins(dp(5), dp(5), dp(5), dp(5));
         return lp;
     }
 
@@ -99,19 +98,26 @@ final class GuestQuickActions {
         return row;
     }
 
-    private TextView labeledButton(LinearLayout row, int label, boolean activeTint, Runnable action) {
-        TextView b = new TextView(activity);
+    private void styleTile(TextView b, int label, boolean activeTint) {
         b.setText(label);
         b.setGravity(Gravity.CENTER);
         b.setTextSize(13);
         b.setTextColor(activeTint ? 0xff9dffb8 : ui.textPrimary);
         b.setPadding(dp(8), dp(6), dp(8), dp(6));
-        b.setMaxLines(2);
+        b.setMaxLines(1);
         int top = activeTint ? 0x772a7d4f : 0x558f99a8;
         int bottom = activeTint ? 0x661a4f32 : 0x50293442;
         b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x66ffffff),
-                background(16, top, bottom), null));
-        b.setOnClickListener(v -> { close(); action.run(); });
+                background(14, top, bottom), null));
+    }
+
+    private TextView labeledButton(LinearLayout row, int label, boolean activeTint, boolean closeAfter, Runnable action) {
+        TextView b = new TextView(activity);
+        styleTile(b, label, activeTint);
+        b.setOnClickListener(v -> {
+            if (closeAfter) close();
+            action.run();
+        });
         row.addView(b, cell());
         return b;
     }
@@ -145,7 +151,9 @@ final class GuestQuickActions {
         box.setPadding(dp(12), dp(12), dp(12), dp(12));
         TextView net = new TextView(activity);
         net.setGravity(Gravity.CENTER);
-        net.setTextColor(ui.textPrimary);
+        net.setTextSize(12);
+        net.setTextColor(ui.textSecondary);
+        net.setPadding(0, 0, 0, dp(6));
         box.addView(net);
         Runnable refresh = new Runnable() {
             public void run() {
@@ -160,23 +168,29 @@ final class GuestQuickActions {
             updateButton();
         });
         LinearLayout top = row(box);
-        labeledButton(top, R.string.settings_title, false, this::openSettings);
-        boolean hudOn = PerfHud.enabled(activity);
-        labeledButton(top, hudOn ? R.string.nav_hud_on : R.string.nav_hud_off, hudOn,
-                () -> PerfHud.setEnabled(activity, !hudOn));
+        labeledButton(top, R.string.settings_title, false, true, this::openSettings);
+        TextView hudBtn = new TextView(activity);
+        boolean[] hudState = { PerfHud.enabled(activity) };
+        styleTile(hudBtn, hudState[0] ? R.string.nav_hud_on : R.string.nav_hud_off, hudState[0]);
+        hudBtn.setOnClickListener(v -> {
+            hudState[0] = !hudState[0];
+            PerfHud.setEnabled(activity, hudState[0]);
+            styleTile(hudBtn, hudState[0] ? R.string.nav_hud_on : R.string.nav_hud_off, hudState[0]);
+        });
+        top.addView(hudBtn, cell());
         LinearLayout middle = row(box);
-        TextView control = labeledButton(middle, R.string.nav_control, false, () -> guest('C'));
+        TextView control = labeledButton(middle, R.string.nav_control, false, true, () -> guest('C'));
         control.setContentDescription(activity.getString(R.string.nav_control_hint));
         control.setOnLongClickListener(v -> { close(); guest('N'); return true; });
-        labeledButton(middle, R.string.clip_title, false, () -> GuestClipboard.menu(activity));
+        labeledButton(middle, R.string.clip_title, false, true, () -> GuestClipboard.menu(activity));
         LinearLayout bottom = row(box);
-        labeledButton(bottom, R.string.nav_assist_short, false, () -> guest('E'));
+        labeledButton(bottom, R.string.nav_assist_short, false, true, () -> guest('E'));
         bottom.addView(new HoldPower(), cell());
         dialog.setContentView(box);
         Window w = dialog.getWindow();
-        w.setBackgroundDrawable(ui.sheet(dp(24)));
+        w.setBackgroundDrawable(ui.sheet(dp(22)));
         if (Build.VERSION.SDK_INT >= 31) w.setBackgroundBlurRadius(dp(20));
-        w.setLayout(dp(240), android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        w.setLayout(dp(280), android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
         dialog.show();
         updateButton();
     }
@@ -195,7 +209,7 @@ final class GuestQuickActions {
     }
 
     /** Release, leaving the tile, a second pointer or closing the dialog cancels the hold. */
-    private final class HoldPower extends ImageButton {
+    private final class HoldPower extends TextView {
         private static final long HOLD_MS = 1500;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private long since;
@@ -208,11 +222,13 @@ final class GuestQuickActions {
 
         HoldPower() {
             super(activity);
-            setContentDescription(activity.getString(R.string.nav_restart));
-            setScaleType(ScaleType.CENTER);
-            setBackground(background(17, 0x666f4248, 0x60382026));
-            setImageResource(R.drawable.nav_restart);
-            setColorFilter(0xffff827c);
+            setText(R.string.nav_restart);
+            setGravity(Gravity.CENTER);
+            setTextSize(13);
+            setTextColor(0xffff9b96);
+            setPadding(dp(8), dp(6), dp(8), dp(6));
+            setMaxLines(1);
+            setBackground(background(14, 0x666f4248, 0x60382026));
             // Keyboard and accessibility users confirm in a dialog instead of holding the screen.
             setOnClickListener(v -> new android.app.AlertDialog.Builder(activity)
                     .setMessage(R.string.nav_confirm_restart)
@@ -244,18 +260,14 @@ final class GuestQuickActions {
         }
 
         @Override protected void onDraw(Canvas c) {
-            super.onDraw(c);
-            float r = dp(19), x = getWidth() / 2f, y = getHeight() / 2f;
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(2));
-            paint.setColor(0x75ffa9a4);
-            c.drawCircle(x, y, r, paint);
             if (since != 0) {
-                paint.setColor(0xffff766e);
-                c.drawArc(x-r, y-r, x+r, y+r, -90, Math.min(360f,
-                        (SystemClock.uptimeMillis()-since) * 360f / HOLD_MS), false, paint);
+                float p = Math.min(1f, (SystemClock.uptimeMillis() - since) / (float) HOLD_MS);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0x55ff5c54);
+                c.drawRoundRect(0, 0, getWidth() * p, getHeight(), dp(14), dp(14), paint);
                 postInvalidateOnAnimation();
             }
+            super.onDraw(c);
         }
     }
 }
