@@ -179,9 +179,9 @@
     <string name="settings_perf_hud">性能悬浮窗（FPS / 占用）</string>
     <string name="settings_perf_hud_on">在左上角实时显示 FPS、帧延迟、GPU 占用、可用内存和电池温度（穿透点击）</string>
     <string name="settings_perf_hud_off">已隐藏</string>
-    <string name="settings_low_mem">小内存 / 精简模式</string>
-    <string name="settings_low_mem_on">已开启：关闭负一屏小组件（chronod）与相册/Siri 后台分析，并缩减相机缓冲（重启 iOS 后生效）</string>
-    <string name="settings_low_mem_off">关闭负一屏小组件与非必要后台分析服务，大幅减少内存占用与 Swap 卡顿</string>
+    <string name="settings_low_mem">超精简 / 小内存模式</string>
+    <string name="settings_low_mem_on">已开启：彻底禁用 67 项在 iDroid 永不可用的后台服务（小组件、Siri/AI、iCloud、FaceID、CarPlay、FaceTime、蜂窝、广告/遥测）并缩减相机缓存</string>
+    <string name="settings_low_mem_off">禁用 67 项在 iDroid 用不上的后台服务（小组件、Siri、iCloud、CarPlay、蜂窝、遥测等）大幅省内存（完全可逆）</string>
     <string name="launch_start_ios">启动 iOS</string>
     <string name="launch_hint">启动前可随时调整刷新率、清晰度与小内存模式，无需二次重启。</string>
     <string name="launch_on">开</string>

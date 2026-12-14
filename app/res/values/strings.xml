@@ -189,9 +189,9 @@
     <string name="settings_perf_hud">Performance HUD</string>
     <string name="settings_perf_hud_on">Shows live FPS, frame latency, GPU load, free RAM, and battery temperature</string>
     <string name="settings_perf_hud_off">Hidden</string>
-    <string name="settings_low_mem">Low-memory / Lite mode</string>
-    <string name="settings_low_mem_on">On: disables Today View widgets (chronod), photo/Siri background analyzers, and trims camera buffers (restart iOS to apply)</string>
-    <string name="settings_low_mem_off">Disable Today View widgets and non-essential background daemons to reduce RAM/Swap usage</string>
+    <string name="settings_low_mem">Ultra-Lite / Low-memory mode</string>
+    <string name="settings_low_mem_on">On: disables 67 unused iOS daemons (widgets, Siri/ML, iCloud, FaceID, CarPlay, FaceTime, cellular, telemetry) and trims camera buffers</string>
+    <string name="settings_low_mem_off">Disable 67 unusable iOS background daemons (widgets, Siri, iCloud, CarPlay, telemetry, etc.) to save RAM/Swap</string>
     <string name="launch_start_ios">Start iOS</string>
     <string name="launch_hint">Adjust settings before booting so changes take effect immediately.</string>
     <string name="launch_on">ON</string>
