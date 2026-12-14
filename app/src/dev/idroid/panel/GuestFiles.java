@@ -30,33 +30,26 @@ final class GuestFiles {
     private GuestFiles() { }
 
     static final String LOW_MEMORY = "low-memory-mode";
-    /** Daemons that SpringBoard / Today View require (never disable, and heal if previously written). */
+    /**
+     * Daemons that SpringBoard / Today View / Spotlight / Widgets / Safari / Photos may IPC to.
+     * Never disable these, and actively heal them out of disabled.plist if an older build wrote them.
+     */
     private static final String[] ALWAYS_KEEP_DAEMONS = {
         "com.apple.chronod",
         "com.apple.assistantd",
-        "com.apple.photoanalysisd",
-    };
-
-    private static final String[] LOW_MEMORY_DAEMONS = {
-        // Photo cloud / Media background analyzers (never touching chronod / assistantd / photoanalysisd)
-        "com.apple.cloudphotod",
-        "com.apple.mediaanalysisd.service",
-        // Siri sub-daemons / Apple Intelligence / Neural Engine / ML (no ANE / Siri in iDroid)
         "com.apple.assistant_service",
         "com.apple.assistant_cdmd",
-        "com.apple.SiriTTSTrainingAgent",
         "com.apple.siriinferenced",
+        "com.apple.photoanalysisd",
+        "com.apple.cloudphotod",
+        "com.apple.mediaanalysisd.service",
         "com.apple.GenerativeFunctions.agentstored",
         "com.apple.aeroml.intentrecommend.intentrecommendd",
-        "com.apple.aned",
-        "com.apple.ciphermld",
-        "com.apple.anomalydetectiond",
         "com.apple.Archetype.textcontextd",
         "com.apple.knowledgeconstructiond",
         "com.apple.biomesyncd",
         "com.apple.hybridsearchd",
         "com.apple.searchtoold",
-        // iCloud / CloudKit / Apple Account sync (no iCloud in iDroid)
         "com.apple.bird",
         "com.apple.CloudSettingsSyncAgent",
         "com.apple.SafariBookmarksSyncAgent",
@@ -68,7 +61,23 @@ final class GuestFiles {
         "com.apple.cloudos.meshnetd",
         "com.apple.SyncAgent",
         "com.apple.AppSSODaemon",
-        // CarPlay / AirPlay / Continuity / Watch companion / Face ID / ARKit
+        "com.apple.appstorecomponentsd",
+        "com.apple.applicensedeliveryd",
+        "com.apple.appplaceholdersyncd",
+        "com.apple.Maps.mapssyncd",
+        "com.apple.Maps.pushdaemon",
+        "com.apple.bookdatastored",
+        "com.apple.Safari.SafeBrowsing.Service",
+        "com.apple.Safari.passwordbreachd",
+    };
+
+    /**
+     * Strictly non-UI daemons for hardware absent in iDroid (CarPlay, Face ID, ARKit, ANE,
+     * Continuity, AirPlay, Watch companion, Cellular/FaceTime) plus pure telemetry/ads/OTA.
+     * None of these are queried synchronously by SpringBoard or Today View.
+     */
+    private static final String[] LOW_MEMORY_DAEMONS = {
+        // Absent Apple hardware & ecosystem accessories
         "com.apple.CarPlayApp",
         "com.apple.airplayd",
         "com.apple.cmio.ContinuityCaptureAgent",
@@ -79,19 +88,19 @@ final class GuestFiles {
         "com.apple.biometrickitd.pearl",
         "com.apple.avatarsd",
         "com.apple.alwaysonexclavesd",
-        // Cellular / Call / FaceTime / Carrier / App Store Ads / OTA / Telemetry
+        "com.apple.aned",
+        "com.apple.GameController.gamecontrollerd",
+        // Absent cellular / telephony / FaceTime
         "com.apple.CallHistorySyncHelper",
         "com.apple.callhistoryd",
         "com.apple.callintelligenced",
         "com.apple.avconferenced",
         "com.apple.carrierutilitiesd",
         "com.apple.cellularcertd",
+        // Pure ads / OTA / beta / ML training / crash & memory telemetry
         "com.apple.ap.promotedcontentd",
         "com.apple.attributionkitd",
         "com.apple.appinstallationmetricsd",
-        "com.apple.appstorecomponentsd",
-        "com.apple.applicensedeliveryd",
-        "com.apple.appplaceholdersyncd",
         "com.apple.OTATaskingAgent",
         "com.apple.betaenrollmentd",
         "com.apple.PerformanceTrace.ptpassivecollectiond",
@@ -101,12 +110,9 @@ final class GuestFiles {
         "com.apple.ReportMemoryException",
         "com.apple.ReportSystemMemory",
         "com.apple.IOAccelMemoryInfoCollector",
-        "com.apple.Maps.mapssyncd",
-        "com.apple.Maps.pushdaemon",
-        "com.apple.bookdatastored",
-        "com.apple.Safari.SafeBrowsing.Service",
-        "com.apple.Safari.passwordbreachd",
-        "com.apple.GameController.gamecontrollerd",
+        "com.apple.SiriTTSTrainingAgent",
+        "com.apple.ciphermld",
+        "com.apple.anomalydetectiond",
     };
 
     static boolean lowMemory(Context c) {

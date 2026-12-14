@@ -190,8 +190,8 @@
     <string name="settings_perf_hud_on">Shows live FPS, frame latency, GPU load, free RAM, and battery temperature</string>
     <string name="settings_perf_hud_off">Hidden</string>
     <string name="settings_low_mem">Ultra-Lite / Low-memory mode</string>
-    <string name="settings_low_mem_on">On: disables 64 unused iOS daemons (iCloud, FaceID, CarPlay, FaceTime, cellular, ads/telemetry, ANE/ML) and trims camera buffers (keeps Today View safe)</string>
-    <string name="settings_low_mem_off">Disable 64 unusable iOS background daemons (iCloud, CarPlay, FaceID, cellular, telemetry, etc.) to save RAM/Swap</string>
+    <string name="settings_low_mem_on">On: disables 33 hardware/telemetry daemons absent in iDroid (CarPlay, FaceID, ARKit, AirPlay, cellular/FaceTime, ads/OTA) and trims camera buffers</string>
+    <string name="settings_low_mem_off">Disable 33 unusable hardware &amp; telemetry daemons (CarPlay, FaceID, cellular, ads/OTA, etc.) and trim camera buffers</string>
     <string name="launch_start_ios">Start iOS</string>
     <string name="launch_hint">Adjust settings before booting so changes take effect immediately.</string>
     <string name="launch_on">ON</string>
