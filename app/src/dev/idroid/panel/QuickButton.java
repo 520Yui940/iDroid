@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.view.DisplayCutout;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -18,29 +19,43 @@ import android.widget.ImageButton;
 final class QuickButton extends FrameLayout {
     static final String ENABLED = "quick-actions-button";
     private static final String RIGHT = "quick-actions-right", HEIGHT = "quick-actions-height";
+    private static final float IDLE_ALPHA = 0.62f;
+    private static final long LONG_PRESS_MS = 450;
     private final SharedPreferences prefs;
     private final ImageButton button;
+    private final Runnable onLongPress;
     private final int margin, slop;
-    private boolean right, tracking, dragging;
+    private boolean right, tracking, dragging, longPressed;
     private float height, downX, downY;
     private int startX, startY, x, y;
+    private final Runnable fireLongPress;
 
-    QuickButton(Context context, SharedPreferences prefs, Drawable background, Runnable show) {
+    QuickButton(Context context, SharedPreferences prefs, Drawable background, Runnable show, Runnable onLongPress) {
         super(context);
         this.prefs = prefs;
+        this.onLongPress = onLongPress;
         right = prefs.getBoolean(RIGHT, true);
         height = prefs.getFloat(HEIGHT, .55f);
         float density = getResources().getDisplayMetrics().density;
         margin = Math.round(12 * density);
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         button = new ImageButton(context);
+        fireLongPress = () -> {
+            if (!tracking || dragging) return;
+            longPressed = true;
+            tracking = false;
+            button.setAlpha(IDLE_ALPHA);
+            button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            if (onLongPress != null) onLongPress.run();
+        };
         button.setBackground(background);
         button.setImageResource(R.drawable.nav_assist);
         button.setScaleType(ImageButton.ScaleType.CENTER);
+        button.setAlpha(IDLE_ALPHA);
         button.setContentDescription(context.getString(R.string.nav_title));
         button.setOnClickListener(v -> show.run());
         button.setOnTouchListener(this::touch);
-        int size = Math.round(48 * density);
+        int size = Math.round(44 * density);
         addView(button, size, size);
     }
 
@@ -83,7 +98,11 @@ final class QuickButton extends FrameLayout {
     @Override public void onVisibilityAggregated(boolean visible) {
         super.onVisibilityAggregated(visible);
         if (visible) requestApplyInsets();
-        else tracking = dragging = false;
+        else {
+            removeCallbacks(fireLongPress);
+            tracking = dragging = longPressed = false;
+            button.setAlpha(IDLE_ALPHA);
+        }
     }
 
     private boolean touch(View v, MotionEvent event) {
@@ -91,24 +110,37 @@ final class QuickButton extends FrameLayout {
         if (action == MotionEvent.ACTION_DOWN) {
             tracking = true;
             dragging = false;
+            longPressed = false;
+            v.setAlpha(1f);
             downX = event.getRawX();
             downY = event.getRawY();
             startX = v.getLeft() - getPaddingLeft();
             startY = v.getTop() - getPaddingTop();
+            removeCallbacks(fireLongPress);
+            if (onLongPress != null) postDelayed(fireLongPress, LONG_PRESS_MS);
             return true;
         }
         if (!tracking) return true;
         if (action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_UP) {
             // A second finger or Android cancelling the gesture restores the last dock.
-            tracking = dragging = false;
+            removeCallbacks(fireLongPress);
+            tracking = dragging = longPressed = false;
+            v.setAlpha(IDLE_ALPHA);
             requestLayout();
             return true;
         }
         float dx = event.getRawX() - downX, dy = event.getRawY() - downY;
-        if (dx * dx + dy * dy > slop * slop) dragging = true;
-        if (action == MotionEvent.ACTION_UP) tracking = false;
+        if (dx * dx + dy * dy > slop * slop) {
+            dragging = true;
+            removeCallbacks(fireLongPress);
+        }
+        if (action == MotionEvent.ACTION_UP) {
+            removeCallbacks(fireLongPress);
+            tracking = false;
+            v.setAlpha(IDLE_ALPHA);
+        }
         if (!dragging) {
-            if (!tracking) v.performClick();
+            if (!tracking && !longPressed) v.performClick();
             return true;
         }
         x = Math.max(0, Math.min(travelX(), startX + Math.round(dx)));

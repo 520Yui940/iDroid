@@ -56,12 +56,18 @@ final class GuestQuickActions {
     }
 
     private void updateButton() {
-        boolean show = active && !restarting && dialog == null && prefs.getBoolean(QuickButton.ENABLED, false);
+        boolean show = active && !restarting && dialog == null && prefs.getBoolean(QuickButton.ENABLED, true);
         if (show && floating == null) {
-            floating = new QuickButton(activity, prefs, background(24, 0xbc586273, 0xcc19212d), this::show);
+            floating = new QuickButton(activity, prefs, background(22, 0xbc586273, 0xcc19212d),
+                    this::show, this::openSettings);
             floating.attach(activity.findViewById(android.R.id.content));
         }
         if (floating != null) floating.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    private void openSettings() {
+        close();
+        activity.startActivity(new Intent(activity, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     private void close() {
@@ -81,7 +87,7 @@ final class GuestQuickActions {
     }
 
     private LinearLayout.LayoutParams cell() {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(76), dp(52));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(100), dp(54));
         lp.setMargins(dp(4), dp(4), dp(4), dp(4));
         return lp;
     }
@@ -93,14 +99,18 @@ final class GuestQuickActions {
         return row;
     }
 
-    private ImageButton button(LinearLayout row, int icon, int label, Runnable action) {
-        ImageButton b = new ImageButton(activity);
-        b.setContentDescription(activity.getString(label));
-        b.setTooltipText(activity.getString(label));
-        b.setImageResource(icon);
-        b.setScaleType(ImageView.ScaleType.CENTER);
+    private TextView labeledButton(LinearLayout row, int label, boolean activeTint, Runnable action) {
+        TextView b = new TextView(activity);
+        b.setText(label);
+        b.setGravity(Gravity.CENTER);
+        b.setTextSize(13);
+        b.setTextColor(activeTint ? 0xff9dffb8 : ui.textPrimary);
+        b.setPadding(dp(8), dp(6), dp(8), dp(6));
+        b.setMaxLines(2);
+        int top = activeTint ? 0x772a7d4f : 0x558f99a8;
+        int bottom = activeTint ? 0x661a4f32 : 0x50293442;
         b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x66ffffff),
-                background(17, 0x558f99a8, 0x50293442), null));
+                background(16, top, bottom), null));
         b.setOnClickListener(v -> { close(); action.run(); });
         row.addView(b, cell());
         return b;
@@ -150,22 +160,23 @@ final class GuestQuickActions {
             updateButton();
         });
         LinearLayout top = row(box);
-        button(top, R.drawable.nav_assist, R.string.nav_enable_assist, () -> guest('E'));
-        ImageButton control = button(top, R.drawable.nav_control, R.string.nav_control, () -> guest('C'));
+        labeledButton(top, R.string.settings_title, false, this::openSettings);
+        boolean hudOn = PerfHud.enabled(activity);
+        labeledButton(top, hudOn ? R.string.nav_hud_on : R.string.nav_hud_off, hudOn,
+                () -> PerfHud.setEnabled(activity, !hudOn));
+        LinearLayout middle = row(box);
+        TextView control = labeledButton(middle, R.string.nav_control, false, () -> guest('C'));
         control.setContentDescription(activity.getString(R.string.nav_control_hint));
         control.setOnLongClickListener(v -> { close(); guest('N'); return true; });
-        LinearLayout middle = row(box);
-        button(middle, R.drawable.nav_wifi, R.string.nav_wifi, () -> guest('W'));
-        button(middle, R.drawable.nav_location, R.string.nav_location, () -> guest('L'));
+        labeledButton(middle, R.string.clip_title, false, () -> GuestClipboard.menu(activity));
         LinearLayout bottom = row(box);
-        button(bottom, R.drawable.nav_switch, R.string.nav_switch,
-                () -> activity.startActivity(new Intent(activity, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+        labeledButton(bottom, R.string.nav_assist_short, false, () -> guest('E'));
         bottom.addView(new HoldPower(), cell());
         dialog.setContentView(box);
         Window w = dialog.getWindow();
         w.setBackgroundDrawable(ui.sheet(dp(24)));
         if (Build.VERSION.SDK_INT >= 31) w.setBackgroundBlurRadius(dp(20));
-        w.setLayout(dp(206), android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        w.setLayout(dp(240), android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
         dialog.show();
         updateButton();
     }
