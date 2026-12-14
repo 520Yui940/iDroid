@@ -400,7 +400,8 @@ final class Gpu {
         // paces its frames at the limit and PanelView asks the panel for its reported rate.
         float allowed = allowedRate(c, false);
         int limit = RefreshMode.current(c).hz;
-        if (limit > 0 && allowed > limit) allowed = limit;
+        if (limit == 120) allowed = 120;
+        else if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
         return o;
     }
@@ -412,6 +413,7 @@ final class Gpu {
      */
     enum RefreshMode {
         AUTO(R.string.settings_refresh_auto, R.string.settings_refresh_auto_detail, 0),
+        HZ120(R.string.settings_refresh_120, R.string.settings_refresh_120_detail, 120),
         HZ60(R.string.settings_refresh_60, R.string.settings_refresh_60_detail, 60),
         HZ30(R.string.settings_refresh_30, R.string.settings_refresh_30_detail, 30);
 
@@ -448,6 +450,7 @@ final class Gpu {
      */
     static int limitedRate(Context c) {
         int limit = RefreshMode.current(c).hz;
+        if (limit == 120) return 120;
         return limit > 0 && allowedRate(c, false) > limit ? limit : 0;
     }
 
