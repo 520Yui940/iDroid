@@ -63,6 +63,11 @@ To be explicit about how each change activates:
 - **Background power fix:** When the Android app has no surface (`!display_out_->showing()` after having been shown at least once), `gpu-host` paces hidden `present()` calls to `500 ms` (`≤ 2 FPS`) via a condition variable (`showing_changed_`) that wakes immediately (`0 ms`) when the user returns to the foreground. Prevents `backboardd` from spinning `11–40 CBs/s` in the background.
 - **Heap requirements cache:** Adds a bounded 2,048-entry `Core::heap_req_cache` in `metal2vulkan-runtime` so `Device::new_heap_texture` reuses the `VkMemoryRequirements` already queried by `heap_texture_size_and_align` instead of issuing duplicate Vulkan driver queries.
 
+### WP-8 — API 35/36 ADPF GPU/Spike Hints & Camera 30 FPS Preview Floor
+- **Files:** `gpu/host/frame_hint.hpp`, `gpu/host/gpu-host.cpp`, `app/src/dev/idroid/panel/CameraLink.java`
+- **GPU DVFS wake-up (`frame_hint.hpp`):** Dynamically resolves Android API 35 `APerformanceHint_reportActualWorkDuration2` (`AWorkDuration` with CPU+GPU durations) and API 36 `APerformanceHint_createSessionUsingConfig` (`ASessionCreationConfig_setGraphicsPipeline(true)`) + `APerformanceHint_notifyWorkloadSpike(cpu=true, gpu=true)` from `libandroid.so`, with automatic fallback to API 33/34 sessions. On Dimensity 9500 (Android 17 / API 37), `notifyWorkloadSpike(cpu+gpu)` returns `0` and ramps Mali-G1-Ultra from `390 MHz` to `1352 MHz / STACK 884 MHz` within `0.45 s` on short swipes (dropping back to `26 MHz` when idle).
+- **Camera preview 30 FPS lock (`CameraLink.java`):** Probes `CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES` and explicitly sets `CONTROL_AE_TARGET_FPS_RANGE` on `TEMPLATE_PREVIEW` (preferring `[30, 30]`, falling back to the highest lower bound with `upper >= 30`), preventing Camera2 HAL's default `[5, 30]` AE range from dropping indoor preview to 10 FPS.
+
 ---
 
 ## Reproducible Build & Test Commands

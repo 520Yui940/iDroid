@@ -27,7 +27,8 @@ GPU 运行时与着色器翻译改动（**WP-2 ~ WP-7**）均基于标准 Vulkan
 | **WP-5** | `gpu/patches/metal2vulkan/0046-*`、`gpu/patches/reims-vgpu/0025-*` | 修复 Mali 上两条 `cameracaptured` 计算管线拒绝：`rwppCornerResponseShort`（无格式整型 `Sint`/`Uint` 存储纹理切片写入）与 `H13FastBayerProc::generateImbMapPerThreadgroup`（模拟 simdgroup 草稿溢出 32 KiB 共享内存，溢出到 `PrivateArena`）；为被拒渲染管线补充数字附件格式日志。 |
 | **WP-6** | `gpu/patches/metal2vulkan/0048-*` | 跳过紧跟 `PassHomeBarriers` 之后的重复 `ALL_COMMANDS → ALL_COMMANDS` pass 起始全局内存屏障；将附件进出布局转换收窄到 `COLOR_ATTACHMENT_OUTPUT` / `EARLY\|LATE_FRAGMENT_TESTS`（不再阻塞 Mali Vertex/Tiler 队列），并在 `PassHomeBarriers` 源阶段排除 `COMPUTE_SHADER`。 |
 | **WP-7** | `gpu/patches/metal2vulkan/0049-*`、`gpu/host/display_out.hpp`、`gpu/host/gpu-host.cpp` | 为 `heap_image_requirements` 增加 2,048 条有界缓存，避免重复查询 Mali 驱动；当 App 切到后台无画面（`the app has no surface`）时自动将 `present()` 限频至 `500 ms`（≤ 2 FPS）并在切回前台时 0 ms 秒醒，实测后台渲染功耗下降约 **99%**。 |
-| **Fork App** | `UpdateCheck.java`、`Device.java`、`Gpu.java`、`values*/strings.xml` | 应用内更新源改指本仓库 `520Yui940/iDroid`（不拉原版覆盖）；设备列表仅保留 **iPhone 14（iOS 27.2.1）** 并裁掉 macOS/Watch 驱动包；设置页新增明确的 **120 Hz** 刷新率选项（自动 / 120 Hz / 60 Hz / 30 Hz）；预发布 APK 使用独立包名 `dev.idroid.mt6993`（**iDroid MT6993**），可与官方 `dev.idroid.panel` 并存不覆盖旧固件。 |
+| **WP-8** | `gpu/host/frame_hint.hpp`、`gpu/host/gpu-host.cpp`、`app/src/dev/idroid/panel/CameraLink.java` | 动态解析 Android API 35 `reportActualWorkDuration2`（CPU+GPU 时长上报）与 API 36 `createSessionUsingConfig(graphicsPipeline=true)` + `notifyWorkloadSpike(cpu+gpu)`，解决天玑 GED 在离屏 Vulkan 短滑时把 Mali-G1-Ultra 锁死在 `390 MHz` 偷懒的问题（0.45 秒内拉升至 `1352 MHz / STACK 884 MHz`，滑完立刻回落 `26 MHz`）；为 `CameraLink` 预览流探测并显式设置 `CONTROL_AE_TARGET_FPS_RANGE`（优先 `[30, 30]`），避免 Camera2 默认 `[5, 30]` 在室内把相机取景器砍到 10 FPS。 |
+| **Fork App** | `UpdateCheck.java`、`Device.java`、`Gpu.java`、`PerfHud.java`、`values*/strings.xml` | 应用内更新源改指本仓库 `520Yui940/iDroid`（不拉原版覆盖）；设备列表仅保留 **iPhone 14（iOS 27.2.1）** 并裁掉 macOS/Watch 驱动包；设置页新增 **120 Hz** 刷新率选项（自动 / 120 Hz / 60 Hz / 30 Hz）与 **内置性能悬浮窗**（FPS / 帧耗时 / 可用内存 / 电池温度）；预发布 APK 使用独立包名 `dev.idroid.mt6993`（**iDroid MT6993**），可与官方 `dev.idroid.panel` 并存不覆盖旧固件。 |
 
 ## 真机实测数据（天玑 9500 / Mali-G1-Ultra，1260×2800 @ 120 Hz）
 
@@ -37,6 +38,7 @@ GPU 运行时与着色器翻译改动（**WP-2 ~ WP-7**）均基于标准 Vulkan
 | 1% Low 极端尖峰 (`max_longest` / `p99 delivery`) | `214.1 ms` / `197 ms` | `133.5 ms` | **`70.8 ms` / `53 ms`**（115 FPS 滑动段 `p99 = 3–6 ms`） |
 | 重负载 `backboardd` 渲染吞吐 | `907.8 ms/s` | `904.4 ms/s`（峰值 `23.4 ms` @ `1,845` pass / `11,417` draw） | **`797.0 ms/s`**（峰值 `15.4 ms` @ `2,807` pass / `23,311` draw，83 FPS） |
 | 切后台无画面渲染（`no surface`） | `11–40 CBs/s`（2 分钟掉 `54 mAh`） | `11–40 CBs/s` | **8.20 秒仅 `2` 帧**（CPU `0.9 ms`、GPU `6.9 ms` —— **-99%**） |
+| 短滑 GPU DVFS 响应（`/proc/gpufreqv2`） | 短滑 1.5 s 锁在 `390 MHz`（`95%` 占用） | 同左 | **WP-8：0.45 s 内拉至 `1352 MHz / STACK 884 MHz`**，滑完立刻回落 `26 MHz`（电池 `32.2°C`） |
 | 相机计算管线拒绝（`rwppCornerResponseShort`、`H13FastBayerProc`） | `2` | `0` | **`0`**（0 次 `VK_ERROR_DEVICE_LOST`） |
 
 ## 已知问题与使用建议
