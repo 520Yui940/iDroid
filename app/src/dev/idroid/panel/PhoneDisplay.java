@@ -47,6 +47,15 @@ final class PhoneDisplay {
         return cache.delete() || !cache.exists();
     }
 
+    // iOS Settings -> Display Zoom writes fixed canvas_width/canvas_height (e.g. 1170x2532)
+    // into IOMobileGraphicsFamily.plist, which conflicts with --phone-display and persists even
+    // after tapping Default. Clear it on boot so restarting iDroid always self-heals.
+    static void clearDisplayZoomOverride(java.io.File root) {
+        java.io.File override = new java.io.File(root,
+                "private/var/mobile/Library/Preferences/com.apple.iokit.IOMobileGraphicsFamily.plist");
+        if (override.exists()) override.delete();
+    }
+
     boolean standard() { return points == 390 && scale == 3; }
     String mode() { return width + "x" + height; }
 }
