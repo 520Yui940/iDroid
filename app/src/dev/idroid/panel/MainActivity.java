@@ -302,9 +302,15 @@ public final class MainActivity extends Activity {
     private void refreshPreBootSummary() {
         if (preBootSummary == null) return;
         Gpu.RefreshMode rm = Gpu.RefreshMode.current(this);
+        android.content.SharedPreferences dp = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
+        PhoneDisplay display = new PhoneDisplay(dp.getInt(PhoneDisplay.WIDTH, 390),
+                dp.getInt(PhoneDisplay.SCALE, 2));
+        String dispLabel = display.quality == PhoneDisplay.AUTO
+                ? getString(R.string.phone_quality_auto)
+                : display.scale + "× · " + display.mode();
         String lite = getString(GuestFiles.lowMemory(this) ? R.string.launch_on : R.string.launch_off);
         String hud = getString(PerfHud.enabled(this) ? R.string.launch_on : R.string.launch_off);
-        preBootSummary.setText(getString(rm.label) + " · 780×1688 (3× UI)\n"
+        preBootSummary.setText(getString(rm.label) + " · " + dispLabel + "\n"
                 + getString(R.string.settings_low_mem) + ": " + lite + " · "
                 + getString(R.string.launch_hud_label) + ": " + hud);
     }
