@@ -248,7 +248,7 @@ void apply_cache_words(const char* host_dir, const char* file) {
   ssize_t n = read(fd, text, sizeof text - 1);
   close(fd);
   if (n < 38 || n == sizeof(text) - 1 || memchr(text, 0, n)) return;
-  if (strcmp(file, "idroid-cpu") == 0) {
+  if (strcmp(file, "idroid-cpu") == 0 || strcmp(file, "idroid-always") == 0) {
     if (memcmp(text + n - 4, "end\n", 4) != 0) return;
     n -= 4;
   }
@@ -644,6 +644,7 @@ void map_shared_cache(const char* guest_dir) {
   if (identity::phone() && (!gpu::present() || (gpu::restricted() && gpu::kept_from("backboardd")))) {
     apply_cache_words(host, "idroid-cpu");
   }
+  if (identity::phone()) apply_cache_words(host, "idroid-always");
   if (identity::phone()) set_counter_rate();
   patch_shared_cache_fast_svc();
   make_dynamic_region(guest_dir);

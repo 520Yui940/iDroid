@@ -111,9 +111,15 @@ public final class SettingsActivity extends Activity {
     }
     private boolean checking, collecting;
 
+    private static final int PICK_IMPORT_FILES = 0x494D;
+
     @Override
     protected void onActivityResult(int request, int result, android.content.Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_IMPORT_FILES) {
+            handleImportFilesResult(result, data);
+            return;
+        }
         InstallActivity.picked(this, request, result, data);
     }
 
@@ -289,6 +295,21 @@ public final class SettingsActivity extends Activity {
                     v -> chooseDisplay(prefs, display, true));
             row(screen, getString(R.string.phone_quality), qualityLabel(display),
                     v -> chooseDisplay(prefs, display, false));
+            android.content.SharedPreferences panelPrefs = getSharedPreferences("panel", MODE_PRIVATE);
+            boolean zh = "zh".equals(java.util.Locale.getDefault().getLanguage());
+            String islandTitle = zh ? "灵动岛（iOS 原生）" : "Dynamic Island (iOS)";
+            String[] islandLabels = zh
+                    ? new String[]{"关闭（最流畅）", "仅实时活动", "常显（较耗 GPU）"}
+                    : new String[]{"Off (Fastest)", "Live Activities only", "Always (Heavier GPU)"};
+            String[] islandModes = {"off", "activities", "always"};
+            int islandNow = Math.max(0, java.util.Arrays.asList(islandModes)
+                    .indexOf(panelPrefs.getString(Kernel.DYNAMIC_ISLAND, "off")));
+            row(screen, islandTitle, islandLabels[islandNow], v -> ui.choose(islandTitle, islandLabels, islandNow, which -> {
+                if (which == islandNow) return;
+                panelPrefs.edit().putString(Kernel.DYNAMIC_ISLAND, islandModes[which]).apply();
+                hint = getString(R.string.phone_next_boot);
+                render();
+            }));
             // The default is worth knowing only while these still are; a choice just made says what it takes.
             ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
         }
@@ -363,6 +384,11 @@ public final class SettingsActivity extends Activity {
                     prefs.getBoolean(CameraLink.ENABLED, true),
                     (button, checked) -> prefs.edit().putBoolean(CameraLink.ENABLED, checked).apply());
             row(guest, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
+            boolean zhImport = "zh".equals(java.util.Locale.getDefault().getLanguage());
+            row(guest,
+                    zhImport ? "导入图片 / 文件到 iOS" : "Import photos / files to iOS",
+                    zhImport ? "复制到 iOS「文件 → 我的 iPhone」（支持一键清理）" : "Copy into iOS Files → On My iPhone (with cleanup)",
+                    v -> showImportFilesMenu());
         }
         g = group(null);
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
@@ -507,6 +533,188 @@ public final class SettingsActivity extends Activity {
                 android.widget.Toast.makeText(app, said, android.widget.Toast.LENGTH_LONG).show();
             });
         }, "delete system files").start();
+    }
+
+    private void showImportFilesMenu() {
+        boolean zh = "zh".equals(java.util.Locale.getDefault().getLanguage());
+        java.io.File destDir = findIosLocalStorageDir(this);
+        java.io.File[] existing = destDir != null ? destDir.listFiles() : null;
+        int count = 0;
+        long bytes = 0;
+        if (existing != null) {
+            for (java.io.File f : existing) {
+                if (f.isFile() && !f.getName().startsWith(".")) {
+                    count++;
+                    bytes += f.length();
+                }
+            }
+        }
+        String clearLabel = zh
+                ? ("清空「我的 iPhone」中的文件（" + count + " 个，约 " + String.format(java.util.Locale.US, "%.1f", bytes / (1024.0 * 1024.0)) + " MB）")
+                : ("Clear imported files (" + count + ", " + String.format(java.util.Locale.US, "%.1f", bytes / (1024.0 * 1024.0)) + " MB)");
+        String[] items = zh
+                ? new String[]{"选择图片 / 文件导入到 iOS", clearLabel}
+                : new String[]{"Choose photos / files to import", clearLabel};
+        final int finalCount = count;
+        new AlertDialog.Builder(this)
+                .setTitle(zh ? "导入图片 / 文件到 iOS" : "Import photos / files to iOS")
+                .setItems(items, (d, which) -> {
+                    if (which == 0) {
+                        pickImportFiles();
+                    } else if (finalCount > 0 && destDir != null) {
+                        new AlertDialog.Builder(this)
+                                .setTitle(zh ? "确认清空？" : "Clear imported files?")
+                                .setMessage(zh ? "将删除 iOS「文件 → 我的 iPhone」里的 " + finalCount + " 个文件，不影响相册里已保存的图片。"
+                                        : "Delete " + finalCount + " file(s) from On My iPhone? Photos already saved to the Photos app are not affected.")
+                                .setNegativeButton(android.R.string.cancel, null)
+                                .setPositiveButton(zh ? "清空" : "Clear", (d2, w2) -> clearImportedFiles(destDir, zh))
+                                .show();
+                    } else {
+                        android.widget.Toast.makeText(this,
+                                zh ? "当前没有可清理的文件" : "No files to clear",
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .show();
+    }
+
+    private void clearImportedFiles(java.io.File destDir, boolean zh) {
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            int deleted = 0;
+            java.io.File[] list = destDir.listFiles();
+            if (list != null) {
+                for (java.io.File f : list) {
+                    if (f.isFile() && !f.getName().startsWith(".") && f.delete()) deleted++;
+                }
+            }
+            final int n = deleted;
+            runOnUiThread(() -> android.widget.Toast.makeText(app,
+                    zh ? "已清理 " + n + " 个文件" : "Cleared " + n + " file(s)",
+                    android.widget.Toast.LENGTH_SHORT).show());
+        }, "clear-ios-files").start();
+    }
+
+    private void pickImportFiles() {
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            startActivityForResult(pick, PICK_IMPORT_FILES);
+        } catch (ActivityNotFoundException e) {
+            boolean zh = "zh".equals(java.util.Locale.getDefault().getLanguage());
+            android.widget.Toast.makeText(this,
+                    zh ? "未找到系统文件选择器" : "No file picker available",
+                    android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void handleImportFilesResult(int result, Intent data) {
+        if (result != RESULT_OK || data == null) return;
+        java.util.List<android.net.Uri> uris = new java.util.ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                android.net.Uri u = clip.getItemAt(i).getUri();
+                if (u != null) uris.add(u);
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        if (uris.isEmpty()) return;
+        final boolean zh = "zh".equals(java.util.Locale.getDefault().getLanguage());
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            java.io.File destDir = findIosLocalStorageDir(app);
+            if (destDir == null) {
+                runOnUiThread(() -> android.widget.Toast.makeText(app,
+                        zh ? "未找到 iOS「我的 iPhone」目录，请先至少启动一次 iOS"
+                                : "iOS On My iPhone folder not ready; boot iOS once first",
+                        android.widget.Toast.LENGTH_LONG).show());
+                return;
+            }
+            int ok = 0;
+            for (android.net.Uri uri : uris) {
+                String name = queryDisplayName(app, uri);
+                if (name == null || name.isEmpty()) name = "import_" + System.currentTimeMillis();
+                name = name.replace('/', '_').replace('\\', '_');
+                if (".".equals(name) || "..".equals(name)) name = "import_" + System.currentTimeMillis();
+                java.io.File out = uniqueTarget(destDir, name);
+                try (InputStream in = app.getContentResolver().openInputStream(uri);
+                     java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+                    if (in == null) continue;
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                    ok++;
+                } catch (IOException e) {
+                    out.delete();
+                }
+            }
+            final int count = ok;
+            runOnUiThread(() -> android.widget.Toast.makeText(app,
+                    count > 0
+                            ? (zh ? "已导入 " + count + " 个文件到 iOS「文件 → 我的 iPhone」"
+                                  : "Imported " + count + " file(s) to iOS Files → On My iPhone")
+                            : (zh ? "导入失败，请重试" : "Import failed"),
+                    android.widget.Toast.LENGTH_LONG).show());
+        }, "import-ios-files").start();
+    }
+
+    private static java.io.File findIosLocalStorageDir(android.content.Context c) {
+        java.io.File groups = new java.io.File(Kernel.home(c),
+                "root/private/var/mobile/Containers/Shared/AppGroup");
+        java.io.File[] dirs = groups.listFiles();
+        if (dirs == null) return null;
+        byte[] needle = "FileProvider.LocalStorage".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        for (java.io.File d : dirs) {
+            if (!d.isDirectory()) continue;
+            java.io.File meta = new java.io.File(d, ".com.apple.mobile_container_manager.metadata.plist");
+            if (!meta.isFile() || meta.length() > 65536) continue;
+            try (InputStream in = new java.io.FileInputStream(meta)) {
+                byte[] buf = new byte[(int) meta.length()];
+                int off = 0, n;
+                while (off < buf.length && (n = in.read(buf, off, buf.length - off)) > 0) off += n;
+                if (containsBytes(buf, off, needle)) {
+                    java.io.File storage = new java.io.File(d, "File Provider Storage");
+                    if (storage.isDirectory() || storage.mkdirs()) return storage;
+                }
+            } catch (IOException ignored) { }
+        }
+        return null;
+    }
+
+    private static boolean containsBytes(byte[] hay, int len, byte[] needle) {
+        outer:
+        for (int i = 0; i <= len - needle.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (hay[i + j] != needle[j]) continue outer;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static String queryDisplayName(android.content.Context c, android.net.Uri uri) {
+        try (android.database.Cursor cur = c.getContentResolver().query(
+                uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cur != null && cur.moveToFirst()) return cur.getString(0);
+        } catch (Exception ignored) { }
+        return uri.getLastPathSegment();
+    }
+
+    private static java.io.File uniqueTarget(java.io.File dir, String name) {
+        java.io.File f = new java.io.File(dir, name);
+        if (!f.exists()) return f;
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        for (int i = 1; i < 1000; i++) {
+            java.io.File cand = new java.io.File(dir, base + "_" + i + ext);
+            if (!cand.exists()) return cand;
+        }
+        return new java.io.File(dir, base + "_" + System.currentTimeMillis() + ext);
     }
 
     private String qualityLabel(PhoneDisplay mode) {

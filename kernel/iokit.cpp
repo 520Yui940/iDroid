@@ -26,6 +26,7 @@
 
 #include "battery.h"
 #include "commpage.h"
+#include "gen/island_phones.inc"
 #include "gpu.h"
 #include "hostlink.h"
 #include "iosurface.h"
@@ -47,6 +48,7 @@ uint32_t g_panel_width = 0;
 uint32_t g_panel_height = 0;
 uint32_t g_panel_ppi = 0;
 int g_touch_rotate = 0;
+bool g_dynamic_island = false;
 
 namespace {
 std::atomic<bool>* g_panel_on;
@@ -942,6 +944,37 @@ void load() {
         if (key == "display-scale" && v.t == Value::kData && v.s.size() == 4)
           v.s[0] = static_cast<char>(identity::display_scale());
     }
+  }
+  // MobileGestalt's DeviceSupportsDynamicIsland is /product's island-notch-location being
+  // nonzero (#3501). Describe the island phone whose screen in points is nearest the panel's.
+  Node* product = nullptr;
+  for (auto& n : g_nodes)
+    if (n.name == "product") product = &n;
+  bool native_island = false;
+  if (product)
+    if (const Value* v = product->props.get("island-notch-location"))
+      native_island = v->s.find_first_not_of('\0') != std::string::npos;
+  if (product && identity::phone() && (g_dynamic_island || native_island)) {
+    const unsigned scale = identity::display_scale();
+    const int w = static_cast<int>(kPanelWidth / scale), h = static_cast<int>(kPanelHeight / scale);
+    auto distance = [w, h](const gen::IslandPhone& m) {
+      const int dw = static_cast<int>(m.width) - w, dh = static_cast<int>(m.height) - h;
+      return dw * dw + dh * dh;
+    };
+    const gen::IslandPhone* model = &gen::kIslandPhones[0];
+    for (const auto& m : gen::kIslandPhones)
+      if (distance(m) < distance(*model)) model = &m;
+    auto u32 = [](uint32_t v) {
+      Value d;
+      d.t = Value::kData;
+      d.s.assign(reinterpret_cast<const char*>(&v), 4);
+      return d;
+    };
+    if (!native_island) set_prop(product->props, "island-notch-location", u32(1));
+    set_prop(product->props, "artwork-device-subtype", u32(model->subtype));
+    Value corner = u32(model->corner * scale);
+    corner.s += u32(scale).s;
+    set_prop(product->props, "display-corner-radius", std::move(corner));
   }
   sync_display_timing();
   size_disk();

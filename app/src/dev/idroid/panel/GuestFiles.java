@@ -107,10 +107,43 @@ final class GuestFiles {
         copy(c, "assets/daemons/", new File(root, "usr/libexec"));
         daemonJobs(c, root);
         applyLowMemoryDaemons(root, lowMemory(c));
+        installWallpaperPngOverlay(root);
         shallowFramebuffer(root);
         timeZone(root, device);
         registry(c, root);
         if (enableCamera) camera(c, root);
+    }
+
+    /**
+     * Write the private shared-cache overlay (#2806) so saving a custom photo wallpaper uses
+     * PNG/JPEG instead of failing on the missing hardware HEVC encoder (-12782).
+     * loader.cpp validates the exact iOS 27.2.1 phone dyld cache UUID before applying.
+     */
+    private static void installWallpaperPngOverlay(File root) {
+        final String payload =
+                "uuid 2031cc2ca338374fac86d04d7e4b2b5c\n"
+                + "1c60b3dc0 b00d5948\n"
+                + "1c60b3dc4 91338108\n"
+                + "1b41a920c f0165188\n"
+                + "1b41a9210 91338108\n"
+                + "1b41b2820 911e8108\n"
+                + "1b41b2640 911e8108\n"
+                + "end\n";
+        final String[] dirs = {
+                "System/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
+                "System/Library/Caches/com.apple.dyld",
+        };
+        for (String rel : dirs) {
+            File dir = new File(root, rel);
+            if (!new File(dir, "dyld_shared_cache_arm64e").isFile()) continue;
+            File out = new File(dir, "idroid-always");
+            try (OutputStream os = new FileOutputStream(out)) {
+                os.write(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                Log.w(TAG, "cannot write " + out, e);
+            }
+            return;
+        }
     }
 
     private static void camera(Context c, File root) {

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <dirent.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -94,6 +95,7 @@ int main(int argc, char** argv) {
   const char* torch_socket = nullptr;
   const char* wifi_socket = nullptr;
   int first_pid = -1;
+  bool island_fill = false;
   const char* envs[64];
   int nenv = 0;
   envs[nenv++] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin";
@@ -128,6 +130,12 @@ int main(int argc, char** argv) {
     }
     else if (!strcmp(argv[i], "--pid") && i + 1 < argc) first_pid = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--phone-display") && i + 1 < argc) display = argv[++i];
+    else if (!strcmp(argv[i], "--dynamic-island") && i + 1 < argc) {
+      const char* how = argv[++i];
+      if (!strcmp(how, "always")) island_fill = true;
+      else if (strcmp(how, "activities")) usage();
+      iokit::g_dynamic_island = true;
+    }
     else if (!strcmp(argv[i], "--panel-port") && i + 1 < argc) hostlink::g_port = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--panel") && i + 1 < argc) {
       unsigned pw = 0, ph = 0, ppi = 0;
@@ -198,6 +206,27 @@ int main(int argc, char** argv) {
     size_t slash = d.find_last_of('/');
     if (slash != std::string::npos) d.resize(slash);
     hostlink::g_volume_socket = strdup((d + "/volume.sock").c_str());
+  }
+  {
+    // An idle Dynamic Island is a CAGainMapLayer (#3501). SBAlwaysRenderSystemApertureFillOnGPU
+    // draws its fill into the frame when --dynamic-island always is selected.
+    const std::string managed = std::string(root) + "/Library/Managed Preferences";
+    const std::string fill = managed + "/mobile/com.apple.springboard.plist";
+    if (island_fill) {
+      mkdir(managed.c_str(), 0755);
+      mkdir((managed + "/mobile").c_str(), 0755);
+      if (FILE* f = fopen(fill.c_str(), "w")) {
+        fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+              "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+              "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+              "<plist version=\"1.0\"><dict>"
+              "<key>SBAlwaysRenderSystemApertureFillOnGPU</key><true/>"
+              "</dict></plist>\n", f);
+        fclose(f);
+      }
+    } else {
+      unlink(fill.c_str());
+    }
   }
   {
     // A boot starts with no POSIX shared memory objects.
