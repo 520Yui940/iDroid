@@ -1,198 +1,68 @@
 <p align="center">
-  <img src="assets/idroid-logo.svg" alt="iDroid" width="96" height="96">
+  <img src="assets/idroid-logo.svg" alt="iDroid" width="88" height="88">
 </p>
 
-<h1 align="center">iDroid</h1>
+<h1 align="center">iDroid — 天玑 9500（MT6993 / Mali-G1-Ultra）实验适配版</h1>
 
 <p align="center">
-  Run unmodified iOS natively on Android, inside an ordinary app.<br>
-  No flashing. No root. No CPU emulation.
+  基于上游 <a href="https://github.com/tiann/iDroid">tiann/iDroid</a>（v0.8 底座）的个人实验构建，针对天玑 9500 / Mali-G1-Ultra MC12 与 12GB 内存机型优化。<br>
+  并行包名 <code>dev.idroid.mt6993</code>，独立通信端口 <code>27062 / 27063</code>，可与官方 <code>dev.idroid.panel</code> 共存。
 </p>
 
 <p align="center">
-  <a href="https://idroid.run/">Website</a> ·
-  <a href="https://github.com/tiann/iDroid/releases/latest">Download APK</a> ·
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">Demo Video</a> ·
-  <a href="KNOWN-ISSUES.md">Known Issues</a> ·
-  <a href="https://github.com/tiann/iDroid/discussions">Discussions</a>
+  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>下载最新版（v0.8.3-mt6993）</strong></a> ·
+  <a href="https://github.com/520Yui940/iDroid/releases/download/v0.8.2-mt6993/demo-v0.8.2-mt6993.mp4">实机演示视频</a> ·
+  <a href="https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8">旧版留档（v0.6 WP-8）</a> ·
+  <a href="https://github.com/tiann/iDroid">上游主仓库</a>
 </p>
 
 ---
 
-iDroid runs an unmodified iOS system on Android — up to the Home Screen and apps — natively
-on your phone's arm64 CPU, inside an ordinary app, without root or flashing. There is no CPU
-emulation and no hypervisor: a small program, `ikernel`, stands in for Apple's XNU kernel.
+> **测试环境与免责声明**
+> - 本仓库改动仅在个人单机实测：**vivo X300 Pro（V2502DA）**，Android 17（API 37），12GB RAM，天玑 9500（MT6993），Mali-G1-Ultra MC12。
+> - 不同机型、系统版本、内存容量与厂商温控策略（如壳温 42°C 左右触发的 PowerHAL 锁频）差异很大，**不保证在其他设备或同款不同系统上复现相同帧率或稳定性**。
+> - 仅保留 iPhone（iOS 27）相关资产以精简包体；**Wi-Fi 桥接、相机等上游未完备问题未做额外修复**。
+> - 本项目不包含任何苹果固件或闭源驱动补丁，所有改动均为开源代码（GPL-3.0-or-later），固件由应用直接从苹果服务器下载。
 
-> **Work in progress.** Expect rough edges and missing features. iDroid contains no Apple
-> software: the app downloads the firmware directly from Apple's servers onto your device.
+## 版本下载
 
-## Demo
+| 版本 | 适用建议 | 入口 |
+| :--- | :--- | :--- |
+| **`v0.8.3-mt6993`（推荐 / Latest）** | 默认纯正 `2×（780×1688）` + 90Hz，含 Mali 补丁、`536` 绕过、IPA 安装修复、显示缩放误触自愈与独立端口 | [前往下载](https://github.com/520Yui940/iDroid/releases/tag/v0.8.3-mt6993) |
+| `v0.8.2-mt6993` | 含实机录屏附件 `demo-v0.8.2-mt6993.mp4` | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.2-mt6993) |
+| `v0.6-mt6993-wp8` | 早期 v0.6 底座经典版，原样留档不动 | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8) |
 
-<p align="center">
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">
-    <img src="https://img.youtube.com/vi/Af5EwiU-crM/maxresdefault.jpg" alt="iOS 27.2 running on Android in an ordinary app" width="600">
-  </a>
-</p>
+> **选包建议**：8GB / 12GB 内存机型直接下载 **`*-ultralite.apk`**（默认开启低内存精简模式）；16GB 及以上内存可选标准版。
 
-<p align="center">
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">Watch on YouTube Shorts: iOS 27.2 running on Android in an ordinary app</a>
-  · Interactive preview at <a href="https://idroid.run/">idroid.run</a>
-</p>
+## 想要流畅，这几步建议必做
 
-## What it can do
+1. **Liquid Glass 调到更透明（最左边那一档）**：大幅降低毛玻璃模糊与合成开销，滑屏和动画明显更顺。
+2. **删掉左侧负一屏的小组件**：小组件扩展很吃内存，12GB 机型容易反复触发 OOM 杀进程并拖慢滑屏。
+3. **不要常开性能监控悬浮窗（Perf HUD）**：测完帧率记得关掉，常开本身也会持续占用调度资源。
+4. **别在 iOS 设置里改「显示缩放」**：如需调整清晰度/缩放，请在安卓侧 iDroid 设置里改；万一在 iOS 里误点了，强退重启一次 iDroid 会自动还原。
+5. **尽量拔掉充电线、减少后台占用**：边充边玩容易提前撞到厂商温控墙导致 CPU/GPU 锁半频；启动前关闭安卓侧非必要后台可减少分页内存换页卡顿。
 
-- **Ordinary app, no flashing or root.** Your Android system and data stay untouched.
-  Switching away keeps iOS running in the background; force-stopping or uninstalling the app
-  shuts it down cleanly.
-- **Native speed.** iOS code runs directly on your phone's CPU with no instruction
-  translation. After initial setup, iOS boots to the Home Screen in under a minute.
-- **Hardware-accelerated graphics (up to 120 FPS).** On supported GPUs, Metal runs on your
-  phone's GPU via Vulkan at up to your screen's refresh rate; otherwise iOS falls back to
-  CPU rendering.
-- **Full-screen touch, gestures, keys, and sound.** Displays edge-to-edge around camera
-  cutouts, supports iOS edge swipes (Home, Control Center) and Android volume keys, and
-  plays iOS audio through your speaker.
-- **Internet access.** iOS apps share your Android device's outbound network connection,
-  while internal listening services stay confined to loopback.
-- **Install `.ipa` apps.** Share an `.ipa` file to iDroid or open it with *"Install in
-  iOS"* to install unencrypted builds onto the Home Screen. (App Store downloads are
-  encrypted and will not run.) The same installer accepts IPA-format `.tipa` files.
-  For downloads inside iOS, install **iDroid Assistant** in Android settings
-  within iDroid, then share a file from Files to iDroid and confirm in iOS.
-  This does not provide TrollStore privileges.
+## 相比上游 v0.8 的主要改动
 
-## How it works
+### GPU / 图形翻译补丁（纯开源，不动闭源驱动）
+- **`metal2vulkan`**（`gpu/patches/metal2vulkan/0049..0054`）：
+  - 通过 `VK_EXT_shader_tile_image` 解锁 Mali 动态渲染；
+  - `HostOvers` 128-bit 摘要跳过未变更内存拷贝；
+  - 使用 `TRANSIENT_ATTACHMENT` + `LAZILY_ALLOCATED` 无内存 Tile Scratch；
+  - 修复相机计算管线 `StorageTextureNumericType` 与 simdgroup scratch；
+  - 去重 Pass-start `ALL_COMMANDS` 屏障，并加入有界 `heap_image_requirements` 缓存。
+- **`reims-vgpu` & `gpu-host`**（`gpu/patches/reims-vgpu/0028..0030`、`gpu/host/gpu-host.cpp`、`gpu/host/frame_hint.hpp`）：
+  - 暴露线程安全 FFI 绕过 Ring-0 直通 `RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN`（`536`）查询（将该查询耗时从 ~70–166 ms/s 降至 ~1–3 ms/s）；
+  - 接入 Android API 35/36 ADPF（`createSessionUsingConfig` / `reportActualWorkDuration2` / `notifyWorkloadSpike`）并摘入上游 `#3003` 的 `mali-event-hand` / `ImageReader-*` 帧线程分级；
+  - 后台隐藏窗口降频节流。
 
-Android phones and iPhones share the arm64 architecture, so iDroid replaces only the kernel:
+### Android 应用层改动（`app/src/dev/idroid/panel/`）
+- 默认 `2×（780×1688）` 严格一致缩放（遵循上游 `#1388`），恢复设置页缩放与清晰度切换，并在开机前自动清理 `IOMobileGraphicsFamily.plist` 防止 iOS 显示缩放误触卡死；
+- 默认 90Hz 刷新率（设置支持 60 / 90 / 120 Hz），新增启动前配置页与可开关的性能 HUD；
+- **Ultra-Lite 模式**：禁用 7 个无用常驻后台（`geod`、`mobilerepaird`、`replayd`、`safetyalertsd`、`sleepd`、`momentsd`、`tipsd`）；
+- 摘入上游 `#1735`（支持 `./Payload/` 前缀砸壳 IPA）与 `#3227`（中央目录读取，支持 TrollDecrypt 砸壳包）；
+- 并行包名 `dev.idroid.mt6993` + 独立 GPU socket（`@dev.idroid.mt6993.gpu`）+ 独立通信端口（`27062 / 27063`），与官方包彻底隔离。
 
-- **`ikernel` plays XNU.** Every system call iOS makes is intercepted via `seccomp` and
-  answered by `ikernel` (BSD calls, Mach IPC, IOKit, and more).
-- **Real processes.** Each iOS process runs as a Linux process inside the app's sandbox,
-  sharing kernel state through shared memory.
-- **Metal on your GPU.** On supported GPUs, Metal is translated to Vulkan through
-  [reims-vgpu](https://github.com/steelbrain/reims-vgpu) and `metal2vulkan`, with CPU
-  rendering as fallback.
-- **Hardware described, not emulated.** The display, touch, volume keys, speaker, and motion
-  sensors (accelerometer, gyroscope, magnetometer, with device motion and which way up the
-  phone is held, so the screen turns with it) are exposed directly to iOS as its own devices.
+## 致谢与协议
 
-For technical details, see [docs/architecture.md](docs/architecture.md) and
-[gpu/README.md](gpu/README.md).
-
-## Requirements
-
-The in-app setup guide checks your device automatically. See
-[KNOWN-ISSUES.md](KNOWN-ISSUES.md) for current device and GPU compatibility.
-
-| Requirement | Details |
-| --- | --- |
-| **Processor** | arm64 with LSE atomics |
-| **Kernel** | Linux 4.19+ without pointer authentication. With it, Linux 5.13+ or a kernel with PAC key control backported (e.g. Android 5.10 GKI). |
-| **Memory** | 6 GB RAM for iOS, 8 GB recommended. Support for 4 GB is experimental. Enable memory expansion if available. |
-| **Free storage** | 50 GB free (less when using a local IPSW file) |
-| **GPU** | Optional. Vulkan hardware rendering needs Android 11 or later and a supported GPU. Otherwise iOS draws on the CPU. |
-| **Firmware** | iOS 27.2.1 for iPhone 14, downloaded from Apple's servers during setup (Apple's software, under Apple's license; complying with that license is up to you) |
-
-## Getting started
-
-1. Download the latest `iDroid-*.apk` from
-   [Releases](https://github.com/tiann/iDroid/releases/latest), install it, and open it.
-   Untested builds of the latest code, made at every change, are the
-   [beta](https://github.com/tiann/iDroid/releases/tag/beta) pre-release; turn on
-   **Settings → Beta builds** to be offered them in the app.
-2. Follow the first-run setup guide:
-   - **Check device:** checks processor, kernel, memory, storage, and GPU.
-   - **Allow processes:** lifts Android's child-process ("phantom process") limit
-     (Developer options on Android 13+, ADB on Android 12) and allows background running.
-   - **Get firmware:** downloads the required firmware (~11 GB, resumable) from Apple's
-     servers, or lets you pick a local IPSW file already on your phone.
-   - **Prepare:** unpacks and prepares the firmware on the phone (about two minutes).
-3. **Boot iOS.** The first boot takes a few minutes at the Apple logo, like setting up a
-   newly restored iPhone. Later boots take under a minute and go straight to the Home Screen
-   (there is no lock screen, and the side button does not lock).
-
-### Running in Docker
-
-You can also run iDroid on an `arm64` Linux host (Linux 5.13+) or an Apple Silicon Mac
-(via OrbStack, Docker Desktop, or Colima) with at least 8 GB of RAM available to Docker
-(on macOS, allocate at least 8 GB to the Docker VM) and ~40 GB free disk:
-
-```sh
-docker run --rm -it \
-  --platform linux/arm64 \
-  --security-opt seccomp=unconfined \
-  -p 127.0.0.1:8080:8080 \
-  -v idroid-data:/data \
-  ghcr.io/tiann/idroid:latest
-```
-
-The image contains no Apple firmware: on first start, it downloads the required iOS
-firmware (~11 GB) from Apple's servers into the `idroid-data` volume and prepares the
-rootfs; subsequent runs reuse that volume. Once booted, open http://127.0.0.1:8080 for the
-interactive web viewer. See [Dockerfile](Dockerfile) and
-[docker-compose.yml](docker-compose.yml) to build locally or mount optional guest
-components.
-
-### Troubleshooting & bug reports
-
-Read [KNOWN-ISSUES.md](KNOWN-ISSUES.md) before opening an issue. To share logs for a bug
-report, long-press iDroid's icon → **Settings** → **Share logs** right after the problem
-(before reopening the app, as each boot overwrites the log) and attach the ZIP to a
-[bug report](https://github.com/tiann/iDroid/issues/new/choose).
-
-## Documentation
-
-Want to build iDroid from source, inspect how it works, or contribute?
-
-| Document | Contents |
-| --- | --- |
-| [docs/building.md](docs/building.md) | Building from source, deploying from a computer, and host-side firmware setup |
-| [docs/development.md](docs/development.md) | Running tests, `ikernel` options, remote panel/audio tools, and debugging |
-| [docs/architecture.md](docs/architecture.md) | System internals, Android app details, host links, and repository layout |
-| [gpu/README.md](gpu/README.md) | Hardware rendering, GPU build, tests, and frame-rate benchmarks |
-| [docs/gpu/README.md](docs/gpu/README.md) | GPU engineering notes and driver workarounds |
-| [KNOWN-ISSUES.md](KNOWN-ISSUES.md) | Known issues, device requirements, and GPU support status |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Licensing rules, DCO sign-off, and clean-room policy |
-
-## Legal
-
-iDroid is an independent project, not affiliated with or endorsed by Apple or Google.
-iOS and iPhone are trademarks of Apple Inc.; Android is a trademark of Google LLC.
-
-This repository contains no firmware and no code of Apple's. `kernel/gen/` holds names of
-system calls and MIG routines taken from the tables in Apple's open-source XNU;
-`gpu/bundle/compat/` declares a few calls and records as those sources give them, and names
-one class of the firmware's IOGPU framework, for the link.
-
-The Android robot in the app's icon and boot picture is reproduced or modified from work
-created and shared by Google and used according to terms described in the
-[Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/).
-The apple is the project's own drawing.
-
-## License
-
-Copyright (C) 2026 the iDroid authors (each commit's author, in the git history).
-
-iDroid is free software: you can redistribute it and/or modify it under the terms of the
-GNU General Public License as published by the Free Software Foundation, either version 3
-of the License, or (at your option) any later version ([LICENSE](LICENSE)). It is
-distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
-implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. Each source file
-names its license on its first line (`SPDX-License-Identifier`).
-
-As section 7(e) of the GPL allows, the license grants no rights under trademark law to the
-name "iDroid" or to the project's picture: a changed version takes a name and an icon of its
-own ([TRADEMARKS.md](TRADEMARKS.md)).
-
-Other people's work in the repository and in the app stays under its own license:
-
-- `gpu/patches/` holds changes to `reims-vgpu` and `metal2vulkan`, which are their authors'
-  under the GNU GPL (version 2 or later) or LGPL (version 3 or later); the patches, and
-  `gpu/bundle/compat/` that the bundle's build uses, carry those licenses
-  (`GPL-2.0-or-later OR LGPL-3.0-or-later`). The app carries the two built from their
-  sources at the commits `gpu/sources.lock` pins, with these patches.
-- `tools/fwprep/aea/` is blacktop's, under the MIT license
-  ([its LICENSE](tools/fwprep/aea/LICENSE)).
-
-Contributions are under the license of the files they change, signed off under the
-Developer Certificate of Origin: [CONTRIBUTING.md](CONTRIBUTING.md).
+本仓库为 [tiann/iDroid](https://github.com/tiann/iDroid) 的社区实验分支，遵循原项目 **GPL-3.0-or-later** 开源协议。技术架构与构建说明见 [docs/architecture.md](docs/architecture.md) 与 [gpu/README.md](gpu/README.md)。
