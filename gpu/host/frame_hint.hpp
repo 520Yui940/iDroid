@@ -78,7 +78,7 @@ class FrameHint {
   // What a thread is, for the fallback ranking: the window that draws the frame, a thread
   // that carries the frame through translation or display, the host's other threads, and the
   // library's background workers.
-  enum class ThreadKind { kWindow, kFrame, kHost, kLibrary };
+  enum class ThreadKind { kWindow, kFrame, kVgpu, kHost, kLibrary };
 
   // The hint service's functions, this process's threads and clock, and what each of those
   // threads is: the platform's below, a test's where it gives them.
@@ -189,6 +189,8 @@ class FrameHint {
     if (strncmp(comm, "m2v-submit", 10) == 0 || strncmp(comm, "m2v-complete", 12) == 0 ||
         strncmp(comm, "gpu-service", 11) == 0 || strncmp(comm, "display-link", 12) == 0)
       return ThreadKind::kFrame;
+    if (strncmp(comm, "ImageReader-", 12) == 0 || strncmp(comm, "mali-event-hand", 15) == 0)
+      return ThreadKind::kVgpu;
     if (strncmp(comm, "reims-vgpu", 10) == 0) return ThreadKind::kLibrary;
     return ThreadKind::kHost;
   }
@@ -280,8 +282,8 @@ class FrameHint {
   // library's background workers. Within each group keep current members ahead of new
   // arrivals, so a new host thread can replace a library worker without displacing a peer.
   std::vector<int32_t> preferred() const {
-    std::vector<int32_t> held_window, fresh_window, held_frame, fresh_frame, held_host,
-        fresh_host, held_library, fresh_library;
+    std::vector<int32_t> held_window, fresh_window, held_frame, fresh_frame, held_vgpu, fresh_vgpu,
+        held_host, fresh_host, held_library, fresh_library;
     std::vector<int32_t> chosen;
     const int32_t self = seams_.self();
     for (int32_t tid : all_) {
@@ -298,6 +300,9 @@ class FrameHint {
         case ThreadKind::kFrame:
           list = held ? &held_frame : &fresh_frame;
           break;
+        case ThreadKind::kVgpu:
+          list = held ? &held_vgpu : &fresh_vgpu;
+          break;
         case ThreadKind::kLibrary:
           list = held ? &held_library : &fresh_library;
           break;
@@ -307,8 +312,8 @@ class FrameHint {
       }
       list->push_back(tid);
     }
-    for (const auto* list : {&held_window, &fresh_window, &held_frame, &fresh_frame, &held_host,
-                             &fresh_host, &held_library, &fresh_library})
+    for (const auto* list : {&held_window, &fresh_window, &held_frame, &fresh_frame, &held_vgpu,
+                             &fresh_vgpu, &held_host, &fresh_host, &held_library, &fresh_library})
       chosen.insert(chosen.end(), list->begin(), list->end());
     return chosen;
   }

@@ -150,7 +150,7 @@ final class Kernel {
             cmd.add("--system-env");
             cmd.add("CA_DISABLE_ASYNCHRONOUS=1");
         }
-        if (override == null && port != PanelLink.PORT) {
+        if (override == null && port != 27042) {
             cmd.add("--panel-port");
             cmd.add(String.valueOf(port));
         }

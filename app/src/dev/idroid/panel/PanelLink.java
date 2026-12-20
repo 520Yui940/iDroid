@@ -17,8 +17,9 @@ import java.util.concurrent.LinkedBlockingQueue;
  * samples (MotionSensors) go out. Reconnects for as long as it runs.
  */
 final class PanelLink {
-    /** The port a system serves the link on unless another program has it (Kernel.panelPort). */
-    static final int PORT = 27042;
+    /** The port a system serves the link on unless another program has it (Kernel.panelPort).
+     *  Offset from official dev.idroid.panel (27042) so parallel installs never attach across apps. */
+    static final int PORT = 27062;
     private static final int FRAME = 0x42464449;  // 'IDFB'
     static final int POWER = 0x57504449;  // 'IDPW': also the first thing a server sends
     private static final int TOUCH = 0x43544449;  // 'IDTC'
