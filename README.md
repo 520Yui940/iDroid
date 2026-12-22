@@ -2,18 +2,18 @@
   <img src="assets/idroid-logo.svg" alt="iDroid" width="88" height="88">
 </p>
 
-<h1 align="center">iDroid — 天玑 9500（MT6993 / Mali-G1-Ultra）实验适配版</h1>
+<h1 align="center">iDroid — 天玑 9500（MT6993 / Mali-G1-Ultra）独立专版</h1>
 
 <p align="center">
-  基于上游 <a href="https://github.com/tiann/iDroid">tiann/iDroid</a>（v0.8 底座）的个人实验构建，针对天玑 9500 / Mali-G1-Ultra MC12 与 12GB 内存机型优化。<br>
-  并行包名 <code>dev.idroid.mt6993</code>，独立通信端口 <code>27062 / 27063</code>，可与官方 <code>dev.idroid.panel</code> 共存。
+  面向天玑 9500（MT6993 / Mali-G1-Ultra MC12）与 12GB 内存机型的 <strong>iPhone（iOS 27）专用优化分支</strong>。<br>
+  独立版本号（<code>R1 ~ R6</code>），与上游多系统主线解耦；并行包名 <code>dev.idroid.mt6993</code>，独立通信端口 <code>27062 / 27063</code>，可与官方版共存。
 </p>
 
 <p align="center">
-  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>下载最新版（v0.8.6-mt6993）</strong></a> ·
+  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>下载最新版（天玑专版 R6）</strong></a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/download/v0.8.2-mt6993/demo-v0.8.2-mt6993.mp4">实机演示视频</a> ·
-  <a href="https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8">旧版留档（v0.6 WP-8）</a> ·
-  <a href="https://github.com/tiann/iDroid">上游主仓库</a>
+  <a href="https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8">经典留档（WP-8）</a> ·
+  <a href="https://github.com/tiann/iDroid">上游项目</a>
 </p>
 
 ---
@@ -26,14 +26,14 @@
 
 ## 版本下载
 
-| 版本 | 适用建议 | 入口 |
+> 为避免旧帖下载链接失效，历史 Tag 名称保持不变，页面统一采用独立的 **`R` 系列** 编号（与上游版本号解耦）；从任意旧版覆盖安装均不丢固件与数据。
+
+| 版本 | 核心内容 | 入口 |
 | :--- | :--- | :--- |
-| **`v0.8.6-mt6993`（推荐 / Latest）** | 联发科 PowerHAL ADPF 31 线程上限与真实刷新率建会话（`#4069`/`#3854`）+ 修复 P3 广色域快照导致自定义照片壁纸洋红/全零（`#1815` + 自动清理坏快照） | [前往下载](https://github.com/520Yui940/iDroid/releases/tag/v0.8.6-mt6993) |
-| `v0.8.5-mt6993` | 修复 Mali 无 `VK_KHR_maintenance8` 导致自定义照片壁纸保存失败与备忘录图片闪退（摘入上游 `#1587` 运行时 `TexelOffset` 中心偏移下降） | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.5-mt6993) |
-| `v0.8.4-mt6993` | 新增 iOS 原生真灵动岛开关（默认关）、照片壁纸无 HEVC 保存修复、安卓一键导入图片/文件（带一键清理），APK 瘦身至 46.7 MB | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.4-mt6993) |
-| `v0.8.3-mt6993` | 摘入 `#3003` Mali ADPF、`#1735/#3227` IPA 修复与 `27062` 端口隔离 | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.3-mt6993) |
-| `v0.8.2-mt6993` | 含实机录屏附件 `demo-v0.8.2-mt6993.mp4` | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.2-mt6993) |
-| `v0.6-mt6993-wp8` | 早期 v0.6 底座经典版，原样留档不动 | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8) |
+| **`天玑专版 R6`（推荐 / Latest）** | 联发科 PowerHAL ADPF 31 线程上限与真实刷新率建会话 + 自定义照片壁纸全链路修复（不闪退、主屏不洋红、自动清理旧坏快照） | [前往下载](https://github.com/520Yui940/iDroid/releases/tag/v0.8.6-mt6993) |
+| `天玑专版 R4` | 新增 iOS 原生真灵动岛开关（默认关）、安卓一键导入图片/文件（带一键清理）、APK 瘦身至 46.7 MB | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.4-mt6993) |
+| `天玑专版 R2` | 严格一致缩放（默认 `2× · 780×1688`）+ 含实机录屏附件 `demo-v0.8.2-mt6993.mp4` | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.2-mt6993) |
+| `经典留档 WP-8` | 早期经典版本，原样留档不动 | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8) |
 
 > **选包建议**：8GB / 12GB 内存机型直接下载 **`*-ultralite.apk`**（默认开启低内存精简模式）；16GB 及以上内存可选标准版。
 
@@ -45,7 +45,9 @@
 4. **别在 iOS 设置里改「显示缩放」**：如需调整清晰度/缩放，请在安卓侧 iDroid 设置里改；万一在 iOS 里误点了，强退重启一次 iDroid 会自动还原。
 5. **尽量拔掉充电线、减少后台占用**：边充边玩容易提前撞到厂商温控墙导致 CPU/GPU 锁半频；启动前关闭安卓侧非必要后台可减少分页内存换页卡顿。
 
-## 相比上游 v0.8 的主要改动
+## 本专版核心优化与特性
+
+本分支基于稳定的单系统 iOS 底座持续深度调优，并精准摘入多项上游核心修复（`#1587`、`#1735`、`#1815`、`#2806`、`#3003`、`#3227`、`#3501`、`#3854`、`#4069`），不引入多系统膨胀负担：
 
 ### GPU / 图形翻译补丁（纯开源，不动闭源驱动）
 - **`metal2vulkan`**（`gpu/patches/metal2vulkan/0049..0055`）：
@@ -72,4 +74,4 @@
 
 ## 致谢与协议
 
-本仓库为 [tiann/iDroid](https://github.com/tiann/iDroid) 的社区实验分支，遵循原项目 **GPL-3.0-or-later** 开源协议。技术架构与构建说明见 [docs/architecture.md](docs/architecture.md) 与 [gpu/README.md](gpu/README.md)。
+本项目基于 [tiann/iDroid](https://github.com/tiann/iDroid) 进行天玑 9500 独立适配，遵循原项目 **GPL-3.0-or-later** 开源协议。技术架构与构建说明见 [docs/architecture.md](docs/architecture.md) 与 [gpu/README.md](gpu/README.md)。
