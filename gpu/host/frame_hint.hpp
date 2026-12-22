@@ -114,9 +114,13 @@ class FrameHint {
     std::lock_guard<std::mutex> hold(lock_);
     if (!load()) return;
     const int64_t now = seams_.now();
+    const int64_t effective_target = (period_ns * 3) / 4;
+    // Record the panel-derived target before session creation so createSession /
+    // createSessionUsingConfig starts at the real refresh target rather than locking
+    // at 16.67 ms on PowerHAL implementations that anchor session target on create (#3854).
+    initial_target_ns_ = effective_target;
     if (threads_at_ < 0 || now - threads_at_ >= kThreadRefreshNs) update_threads(now);
     if (!session_) return;
-    const int64_t effective_target = (period_ns * 3) / 4;
     if (effective_target != target_ns_ && seams_.update_target(session_, effective_target) == 0)
       target_ns_ = effective_target;
     int64_t reported_ns = actual_ns;
@@ -149,8 +153,9 @@ class FrameHint {
   static constexpr int64_t kThreadRefreshNs = 2 * kSecondNs;
   static constexpr int64_t kIdleGapNs = 250000000;
   static constexpr size_t kTimes = 256;  // the frames of a second the summary's median is of
-  // The most ids a session is ever handed (see the header): a vendor field of 128 bytes.
-  static constexpr size_t kMaxSessionThreads = 32;
+  // The most ids a session is ever handed: below MediaTek's `>= 32` check (#4069) and
+  // within the 128-byte (32-id) vendor field.
+  static constexpr size_t kMaxSessionThreads = 31;
 
   // What a test leaves out: the platform's own.
   void defaults() {
@@ -323,7 +328,8 @@ class FrameHint {
     if (session_) {
       if (seams_.set_threads(session_, want.data(), count) != 0) return false;
     } else {
-      const int64_t init_target = target_ns_ ? target_ns_ : kSecondNs / 60;
+      const int64_t init_target =
+          target_ns_ ? target_ns_ : (initial_target_ns_ ? initial_target_ns_ : kSecondNs / 60);
       if (create_using_config_) {
         void* cfg = cfg_create_();
         if (cfg) {
@@ -335,7 +341,8 @@ class FrameHint {
           cfg_release_(cfg);
           if (r4 == 0 && out) {
             session_ = out;
-            say_("the frame hint: created API 36 graphics pipeline session (%zu threads)", count);
+            say_("the frame hint: created API 36 graphics pipeline session (%zu threads, target %.2f ms)",
+                 count, init_target / 1e6);
           } else if (!gfx_fallback_logged_) {
             gfx_fallback_logged_ = true;
             say_("the frame hint: API 36 graphics pipeline session failed (r1=%d,r4=%d), falling back",
@@ -435,6 +442,7 @@ class FrameHint {
   std::vector<int32_t> all_;   // this process's, as last read
   int64_t threads_at_ = -1;     // when they were last read
   int64_t last_report_at_ = -1;
+  int64_t initial_target_ns_ = 0;
   int64_t target_ns_ = 0;
   int64_t since_ = 0;
   std::vector<int64_t> times_;

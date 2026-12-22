@@ -108,6 +108,7 @@ final class GuestFiles {
         daemonJobs(c, root);
         applyLowMemoryDaemons(root, lowMemory(c));
         installWallpaperPngOverlay(root);
+        pruneZeroWallpaperSnapshots(root);
         shallowFramebuffer(root);
         timeZone(root, device);
         registry(c, root);
@@ -115,13 +116,16 @@ final class GuestFiles {
     }
 
     /**
-     * Write the private shared-cache overlay (#2806) so saving a custom photo wallpaper uses
-     * PNG/JPEG instead of failing on the missing hardware HEVC encoder (-12782).
+     * Write the private shared-cache overlay (#2806 + #1815) so:
+     * - saving a custom photo wallpaper uses PNG/JPEG instead of failing on missing HEVC (-12782),
+     * - _FBSSnapshot (0x1a88b49dc) requests standard 8-bit gamut instead of P3 2-plane 'b3a8'
+     *   which leaves all-zero ASTC wallpaper snapshots (decoded as solid magenta #FF00FF on Mali).
      * loader.cpp validates the exact iOS 27.2.1 phone dyld cache UUID before applying.
      */
     private static void installWallpaperPngOverlay(File root) {
         final String payload =
                 "uuid 2031cc2ca338374fac86d04d7e4b2b5c\n"
+                + "1a88b49dc 52800002\n"
                 + "1c60b3dc0 b00d5948\n"
                 + "1c60b3dc4 91338108\n"
                 + "1b41a920c f0165188\n"
@@ -144,6 +148,53 @@ final class GuestFiles {
             }
             return;
         }
+    }
+
+    /**
+     * Remove previously cached all-zero RuntimeSnapshot-*.atx files written before #1815 so
+     * PosterBoard regenerates valid home/lock wallpaper snapshots on next boot instead of
+     * displaying Mali's solid-magenta ASTC error blocks.
+     */
+    private static void pruneZeroWallpaperSnapshots(File root) {
+        File configs = new File(root, "private/var/mobile/Library/Application Support/"
+                + "PRBPosterExtensionDataStore/61/Extensions/"
+                + "com.apple.PhotosUIPrivate.PhotosPosterProvider/configurations");
+        File[] items = configs.listFiles();
+        if (items == null) return;
+        for (File item : items) {
+            File[] versions = new File(item, "versions").listFiles();
+            if (versions == null) continue;
+            for (File ver : versions) {
+                File[] files = ver.listFiles();
+                if (files == null) continue;
+                for (File f : files) {
+                    if (!f.isFile() || !f.getName().endsWith(".atx")) continue;
+                    if (isZeroAtx(f)) {
+                        if (f.delete()) Log.i(TAG, "Pruned zero ATX wallpaper snapshot: " + f.getName());
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isZeroAtx(File f) {
+        if (f.length() < 512) return false;
+        byte[] buf = new byte[512];
+        try (InputStream in = new FileInputStream(f)) {
+            int n = 0;
+            while (n < buf.length) {
+                int r = in.read(buf, n, buf.length - n);
+                if (r < 0) return false;
+                n += r;
+            }
+        } catch (IOException e) {
+            return false;
+        }
+        if (buf[0] != 'A' || buf[1] != 'A' || buf[2] != 'P' || buf[3] != 'L') return false;
+        for (int i = 256; i < 512; i++) {
+            if (buf[i] != 0) return false;
+        }
+        return true;
     }
 
     private static void camera(Context c, File root) {

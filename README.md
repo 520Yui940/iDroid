@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>下载最新版（v0.8.5-mt6993）</strong></a> ·
+  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>下载最新版（v0.8.6-mt6993）</strong></a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/download/v0.8.2-mt6993/demo-v0.8.2-mt6993.mp4">实机演示视频</a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8">旧版留档（v0.6 WP-8）</a> ·
   <a href="https://github.com/tiann/iDroid">上游主仓库</a>
@@ -28,7 +28,8 @@
 
 | 版本 | 适用建议 | 入口 |
 | :--- | :--- | :--- |
-| **`v0.8.5-mt6993`（推荐 / Latest）** | 修复 Mali 无 `VK_KHR_maintenance8` 导致自定义照片壁纸保存失败与备忘录图片闪退（摘入上游 `#1587` 运行时 `TexelOffset` 中心偏移下降） | [前往下载](https://github.com/520Yui940/iDroid/releases/tag/v0.8.5-mt6993) |
+| **`v0.8.6-mt6993`（推荐 / Latest）** | 联发科 PowerHAL ADPF 31 线程上限与真实刷新率建会话（`#4069`/`#3854`）+ 修复 P3 广色域快照导致自定义照片壁纸洋红/全零（`#1815` + 自动清理坏快照） | [前往下载](https://github.com/520Yui940/iDroid/releases/tag/v0.8.6-mt6993) |
+| `v0.8.5-mt6993` | 修复 Mali 无 `VK_KHR_maintenance8` 导致自定义照片壁纸保存失败与备忘录图片闪退（摘入上游 `#1587` 运行时 `TexelOffset` 中心偏移下降） | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.5-mt6993) |
 | `v0.8.4-mt6993` | 新增 iOS 原生真灵动岛开关（默认关）、照片壁纸无 HEVC 保存修复、安卓一键导入图片/文件（带一键清理），APK 瘦身至 46.7 MB | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.4-mt6993) |
 | `v0.8.3-mt6993` | 摘入 `#3003` Mali ADPF、`#1735/#3227` IPA 修复与 `27062` 端口隔离 | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.3-mt6993) |
 | `v0.8.2-mt6993` | 含实机录屏附件 `demo-v0.8.2-mt6993.mp4` | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.2-mt6993) |
@@ -56,7 +57,7 @@
   - 摘入上游 `#1587`：nearest 像素采样器运行时 `TexelOffset` 改为中心坐标偏移，绕开 Mali 缺少 `VK_KHR_maintenance8` 导致的 `PhotosPosterProvider`（自定义照片壁纸）与 `MobileNotes`（备忘录图片）`MPSLibrary` 编译崩溃。
 - **`reims-vgpu` & `gpu-host`**（`gpu/patches/reims-vgpu/0028..0030`、`gpu/host/gpu-host.cpp`、`gpu/host/frame_hint.hpp`）：
   - 暴露线程安全 FFI 绕过 Ring-0 直通 `RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN`（`536`）查询（将该查询耗时从 ~70–166 ms/s 降至 ~1–3 ms/s）；
-  - 接入 Android API 35/36 ADPF（`createSessionUsingConfig` / `reportActualWorkDuration2` / `notifyWorkloadSpike`）并摘入上游 `#3003` 的 `mali-event-hand` / `ImageReader-*` 帧线程分级；
+  - 接入 Android API 35/36 ADPF（`createSessionUsingConfig` / `reportActualWorkDuration2` / `notifyWorkloadSpike`），摘入上游 `#3003`（`mali-event-hand` / `ImageReader-*` 分级）、`#4069`（联发科 PowerHAL 31 线程上限，规避 `size >= 32` 静默丢弃）与 `#3854`（按真实刷新率周期锚定建会话目标）；
   - 后台隐藏窗口降频节流。
 
 ### Android 应用层改动（`app/src/dev/idroid/panel/`）
@@ -64,7 +65,7 @@
 - 默认 90Hz 刷新率（设置支持 60 / 90 / 120 Hz），新增启动前配置页与可开关的性能 HUD；
 - **Ultra-Lite 模式**：禁用 7 个无用常驻后台（`geod`、`mobilerepaird`、`replayd`、`safetyalertsd`、`sleepd`、`momentsd`、`tipsd`）；
 - 摘入上游 `#3501` **iOS 原生真灵动岛**（默认「关闭（最流畅）」，设置页可一键切「仅实时活动 / 常显」）；
-- 摘入上游 `#2806` **相册照片壁纸保存修复**（无 HEVC 编码器时自动以 PNG/JPEG 保存，内存中按 UUID 校验打补丁，不改固件文件）；
+- 摘入上游 `#2806` + `#1815` **相册照片壁纸全链路修复**（无 HEVC 编码器时自动以 PNG/JPEG 保存；`_FBSSnapshot` 走标准 8-bit 色域避免 P3 双平面 `b3a8` 生成全零 ASTC 导致 Mali 渲染洋红主屏，并在开机前自动清理旧的全零 `.atx` 坏快照）；
 - 新增 **安卓一键导入图片 / 文件到 iOS**（设置页纯 Java 文件选择器复制到 iOS「文件 → 我的 iPhone」，带一键清理；**需保留 iOS 自带「文件」App**）；
 - 摘入上游 `#1735`（支持 `./Payload/` 前缀砸壳 IPA）与 `#3227`（中央目录读取，支持 TrollDecrypt 砸壳包）；
 - 并行包名 `dev.idroid.mt6993` + 独立 GPU socket（`@dev.idroid.mt6993.gpu`）+ 独立通信端口（`27062 / 27063`），与官方包彻底隔离。
