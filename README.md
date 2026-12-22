@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>下载最新版（v0.8.4-mt6993）</strong></a> ·
+  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>下载最新版（v0.8.5-mt6993）</strong></a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/download/v0.8.2-mt6993/demo-v0.8.2-mt6993.mp4">实机演示视频</a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8">旧版留档（v0.6 WP-8）</a> ·
   <a href="https://github.com/tiann/iDroid">上游主仓库</a>
@@ -28,7 +28,8 @@
 
 | 版本 | 适用建议 | 入口 |
 | :--- | :--- | :--- |
-| **`v0.8.4-mt6993`（推荐 / Latest）** | 新增 iOS 原生真灵动岛开关（默认关）、照片壁纸无 HEVC 保存修复、安卓一键导入图片/文件（带一键清理），APK 瘦身至 46.7 MB | [前往下载](https://github.com/520Yui940/iDroid/releases/tag/v0.8.4-mt6993) |
+| **`v0.8.5-mt6993`（推荐 / Latest）** | 修复 Mali 无 `VK_KHR_maintenance8` 导致自定义照片壁纸保存失败与备忘录图片闪退（摘入上游 `#1587` 运行时 `TexelOffset` 中心偏移下降） | [前往下载](https://github.com/520Yui940/iDroid/releases/tag/v0.8.5-mt6993) |
+| `v0.8.4-mt6993` | 新增 iOS 原生真灵动岛开关（默认关）、照片壁纸无 HEVC 保存修复、安卓一键导入图片/文件（带一键清理），APK 瘦身至 46.7 MB | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.4-mt6993) |
 | `v0.8.3-mt6993` | 摘入 `#3003` Mali ADPF、`#1735/#3227` IPA 修复与 `27062` 端口隔离 | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.3-mt6993) |
 | `v0.8.2-mt6993` | 含实机录屏附件 `demo-v0.8.2-mt6993.mp4` | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.2-mt6993) |
 | `v0.6-mt6993-wp8` | 早期 v0.6 底座经典版，原样留档不动 | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8) |
@@ -46,12 +47,13 @@
 ## 相比上游 v0.8 的主要改动
 
 ### GPU / 图形翻译补丁（纯开源，不动闭源驱动）
-- **`metal2vulkan`**（`gpu/patches/metal2vulkan/0049..0054`）：
+- **`metal2vulkan`**（`gpu/patches/metal2vulkan/0049..0055`）：
   - 通过 `VK_EXT_shader_tile_image` 解锁 Mali 动态渲染；
   - `HostOvers` 128-bit 摘要跳过未变更内存拷贝；
   - 使用 `TRANSIENT_ATTACHMENT` + `LAZILY_ALLOCATED` 无内存 Tile Scratch；
   - 修复相机计算管线 `StorageTextureNumericType` 与 simdgroup scratch；
-  - 去重 Pass-start `ALL_COMMANDS` 屏障，并加入有界 `heap_image_requirements` 缓存。
+  - 去重 Pass-start `ALL_COMMANDS` 屏障，并加入有界 `heap_image_requirements` 缓存；
+  - 摘入上游 `#1587`：nearest 像素采样器运行时 `TexelOffset` 改为中心坐标偏移，绕开 Mali 缺少 `VK_KHR_maintenance8` 导致的 `PhotosPosterProvider`（自定义照片壁纸）与 `MobileNotes`（备忘录图片）`MPSLibrary` 编译崩溃。
 - **`reims-vgpu` & `gpu-host`**（`gpu/patches/reims-vgpu/0028..0030`、`gpu/host/gpu-host.cpp`、`gpu/host/frame_hint.hpp`）：
   - 暴露线程安全 FFI 绕过 Ring-0 直通 `RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN`（`536`）查询（将该查询耗时从 ~70–166 ms/s 降至 ~1–3 ms/s）；
   - 接入 Android API 35/36 ADPF（`createSessionUsingConfig` / `reportActualWorkDuration2` / `notifyWorkloadSpike`）并摘入上游 `#3003` 的 `mali-event-hand` / `ImageReader-*` 帧线程分级；
