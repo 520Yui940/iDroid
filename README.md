@@ -5,6 +5,10 @@
 <h1 align="center">iDroid — 天玑 9500（MT6993 / Mali-G1-Ultra）独立专版</h1>
 
 <p align="center">
+  <strong>简体中文</strong> · <a href="README.en.md">English</a>
+</p>
+
+<p align="center">
   面向天玑 9500（MT6993 / Mali-G1-Ultra MC12）与 12GB 内存机型的 <strong>iPhone（iOS 27）专用优化分支</strong>。<br>
   独立版本号（<code>R1 ~ R6</code>），与上游多系统主线解耦；并行包名 <code>dev.idroid.mt6993</code>，独立通信端口 <code>27062 / 27063</code>，可与官方版共存。
 </p>
