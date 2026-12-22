@@ -10,11 +10,11 @@
 
 <p align="center">
   A dedicated <strong>iPhone (iOS 27)</strong> optimization branch tailored for MediaTek Dimensity 9500 (MT6993 / Mali-G1-Ultra MC12) and 12 GB RAM devices.<br>
-  Independent release numbering (<code>R1 ~ R6</code>), decoupled from upstream's multi-OS mainline; parallel package <code>dev.idroid.mt6993</code> with isolated ports <code>27062 / 27063</code>, coexisting cleanly with official builds.
+  Independent release numbering (<code>R1 ~ R7</code>), decoupled from upstream's multi-OS mainline; parallel package <code>dev.idroid.mt6993</code> with isolated ports <code>27062 / 27063</code>, coexisting cleanly with official builds.
 </p>
 
 <p align="center">
-  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>Download Latest (MT6993 R6)</strong></a> ·
+  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>Download Latest (MT6993 R7)</strong></a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/download/v0.8.2-mt6993/demo-v0.8.2-mt6993.mp4">On-Device Demo Video</a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8">Classic Archive (WP-8)</a> ·
   <a href="https://github.com/tiann/iDroid">Upstream Project</a>
@@ -34,7 +34,8 @@
 
 | Release | Highlights | Link |
 | :--- | :--- | :--- |
-| **`MT6993 R6` (Recommended / Latest)** | MediaTek PowerHAL 31-thread ADPF cap & real refresh-target session creation + full custom photo wallpaper pipeline fix (no crash, no magenta home screen, auto-prune zero ATX snapshots) | [Download](https://github.com/520Yui940/iDroid/releases/tag/v0.8.6-mt6993) |
+| **`MT6993 R7` (Recommended / Latest)** | Added pre-launch **Custom iPhone Model** selector (Settings > About): iPhone 15 Pro Max / 16 Pro / 16 Pro Max / 17 Pro / 17 Pro Max / **18 Pro Max** (defaults to iPhone 14 with zero side effects) | [Download](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r7) |
+| `MT6993 R6` | MediaTek PowerHAL 31-thread ADPF cap & real refresh-target session creation + full custom photo wallpaper pipeline fix (no crash, no magenta home screen, auto-prune zero ATX snapshots) | [View](https://github.com/520Yui940/iDroid/releases/tag/v0.8.6-mt6993) |
 | `MT6993 R4` | Native iOS Dynamic Island toggle (off by default), one-tap Android-to-iOS file/photo import with cleanup, APK slimmed to 46.7 MB | [View](https://github.com/520Yui940/iDroid/releases/tag/v0.8.4-mt6993) |
 | `MT6993 R2` | Strict scale consistency (default `2× · 780×1688`) + includes on-device demo recording `demo-v0.8.2-mt6993.mp4` | [View](https://github.com/520Yui940/iDroid/releases/tag/v0.8.2-mt6993) |
 | `Classic WP-8` | Early classic build, archived untouched | [View](https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8) |
@@ -71,6 +72,7 @@ This branch stays on a lean, tuned single-OS iOS base and surgically backports h
 - Default 90 Hz refresh rate (60 / 90 / 120 Hz configurable), pre-launch Settings screen, and toggleable Performance HUD;
 - **Ultra-Lite mode**: disables 7 idle background daemons (`geod`, `mobilerepaird`, `replayd`, `safetyalertsd`, `sleepd`, `momentsd`, `tipsd`);
 - Backports `#3501` **Native iOS Dynamic Island** (default **Off** for best performance; 3-way toggle: Off / Live Activities / Always);
+- Adds **Custom iPhone Model** selector (Settings > About): switch between `iPhone 15 Pro Max` / `16 Pro` / `16 Pro Max` / `17 Pro` / `17 Pro Max` / `18 Pro Max` (updates `sysctl` + IOKit properties and auto-refreshes `MobileGestalt` cache);
 - Backports `#2806` + `#1815` **Full Photo Wallpaper Pipeline Fix** (PNG/JPEG fallback without HEVC encoder; standard 8-bit gamut for `_FBSSnapshot` so P3 2-plane `b3a8` doesn't produce all-zero ASTC snapshots decoded as solid magenta on Mali; automatic boot-time cleanup of previously cached zero `.atx` files);
 - Adds **One-Tap Android → iOS File/Photo Import** (pure Java file picker copying into iOS Files → *On My iPhone*, with one-tap cleanup; **requires keeping the stock iOS Files app**);
 - Backports `#1735` (`./Payload/` IPA prefix handling) and `#3227` (ZIP central-directory reader for TrollDecrypt IPAs);

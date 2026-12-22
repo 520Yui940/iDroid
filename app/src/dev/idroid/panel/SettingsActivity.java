@@ -310,6 +310,19 @@ public final class SettingsActivity extends Activity {
                 hint = getString(R.string.phone_next_boot);
                 render();
             }));
+            String modelTitle = zh ? "机型自定义（关于本机）" : "Custom iPhone Model";
+            String[] modelLabels = zh
+                    ? new String[]{"默认（iPhone 14）", "iPhone 15 Pro Max", "iPhone 16 Pro", "iPhone 16 Pro Max", "iPhone 17 Pro", "iPhone 17 Pro Max", "iPhone 18 Pro Max"}
+                    : new String[]{"Default (iPhone 14)", "iPhone 15 Pro Max", "iPhone 16 Pro", "iPhone 16 Pro Max", "iPhone 17 Pro", "iPhone 17 Pro Max", "iPhone 18 Pro Max"};
+            String[] modelKeys = {"default", "iphone15pm", "iphone16p", "iphone16pm", "iphone17p", "iphone17pm", "iphone18pm"};
+            int modelNow = Math.max(0, java.util.Arrays.asList(modelKeys)
+                    .indexOf(panelPrefs.getString(Kernel.DEVICE_MODEL, "default")));
+            row(screen, modelTitle, modelLabels[modelNow], v -> ui.choose(modelTitle, modelLabels, modelNow, which -> {
+                if (which == modelNow) return;
+                panelPrefs.edit().putString(Kernel.DEVICE_MODEL, modelKeys[which]).apply();
+                hint = getString(R.string.phone_next_boot);
+                render();
+            }));
             // The default is worth knowing only while these still are; a choice just made says what it takes.
             ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
         }

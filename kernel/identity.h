@@ -25,6 +25,13 @@ struct Identity {
 bool configure_display(const char* spec);
 unsigned display_scale();
 
+// Optional phone model override for this boot (Settings > About & IOKit).
+bool configure_model(const char* preset);
+bool model_overridden();
+const char* model_number();
+const char* regulatory_model();
+const char* marketing_name();
+
 // Read once a process, from the root set at start.
 const Identity& get();
 // Whether the root is a phone's (the firmware iDroid was made for), a watch's, or a Mac's.

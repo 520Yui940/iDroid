@@ -96,6 +96,7 @@ int main(int argc, char** argv) {
   const char* wifi_socket = nullptr;
   int first_pid = -1;
   bool island_fill = false;
+  const char* device_model = nullptr;
   const char* envs[64];
   int nenv = 0;
   envs[nenv++] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin";
@@ -136,6 +137,7 @@ int main(int argc, char** argv) {
       else if (strcmp(how, "activities")) usage();
       iokit::g_dynamic_island = true;
     }
+    else if (!strcmp(argv[i], "--device-model") && i + 1 < argc) device_model = argv[++i];
     else if (!strcmp(argv[i], "--panel-port") && i + 1 < argc) hostlink::g_port = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--panel") && i + 1 < argc) {
       unsigned pw = 0, ph = 0, ppi = 0;
@@ -188,6 +190,8 @@ int main(int argc, char** argv) {
          files.rlim_cur <= fileport::kPrivate ? ": too few for fileports" : "");
   if (scratch) path::set_shm_parent(scratch);
   path::set_root(root);
+  if (device_model && !identity::configure_model(device_model))
+    logf("ikernel: unknown --device-model %s, keeping default", device_model);
   if (display) {
     if (!identity::configure_display(display)) usage();
     // 和 --panel 共用显示时序更新，避免缩放后仍上报固件的原始尺寸。

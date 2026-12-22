@@ -24,6 +24,8 @@ final class Kernel {
     private static final long PANEL_GONE_MS = 5000;  // for a killed system's panel link to close
     /** In "panel" prefs: "off", "activities", or "always" (--dynamic-island, #3501). */
     static final String DYNAMIC_ISLAND = "dynamic_island_mode";
+    /** In "panel" prefs: "default" or preset key (--device-model). */
+    static final String DEVICE_MODEL = "device_model_preset";
     /**
      * The port of the running system's panel link; the speaker's is the one after it.
      * PanelLink.PORT, unless another program had that pair when the system was booted (#114).
@@ -111,12 +113,17 @@ final class Kernel {
             PhoneDisplay.clearDisplayZoomOverride(rootDir);
             String island = c.getSharedPreferences("panel", Context.MODE_PRIVATE)
                     .getString(DYNAMIC_ISLAND, "off");
+            String deviceModel = c.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                    .getString(DEVICE_MODEL, "default");
             int scale = display == null ? 3 : display.scale;
             int previous = prefs.getInt("boot-scale", 0);
             String prevIsland = prefs.getString("boot-island", "");
-            if (previous != scale || !island.equals(prevIsland)) {
+            String prevModel = prefs.getString("boot-model-v2", "");
+            if (previous != scale || !island.equals(prevIsland) || !deviceModel.equals(prevModel)) {
                 if (PhoneDisplay.refreshScale(rootDir, -1, scale))
-                    prefs.edit().putInt("boot-scale", scale).putString("boot-island", island).commit();
+                    prefs.edit().putInt("boot-scale", scale)
+                            .putString("boot-island", island)
+                            .putString("boot-model-v2", deviceModel).commit();
                 else Log.w(TAG, "could not refresh MobileGestalt scale");
             }
             if (display != null && !extra.contains("--phone-display")) {
@@ -126,6 +133,10 @@ final class Kernel {
             if (!"off".equals(island) && !extra.contains("--dynamic-island")) {
                 cmd.add("--dynamic-island");
                 cmd.add(island);
+            }
+            if (!"default".equals(deviceModel) && !extra.contains("--device-model")) {
+                cmd.add("--device-model");
+                cmd.add(deviceModel);
             }
         } else if (device == Device.MAC) {
             int[] geom = Device.macPanelGeometry(c);

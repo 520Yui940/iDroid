@@ -10,11 +10,11 @@
 
 <p align="center">
   面向天玑 9500（MT6993 / Mali-G1-Ultra MC12）与 12GB 内存机型的 <strong>iPhone（iOS 27）专用优化分支</strong>。<br>
-  独立版本号（<code>R1 ~ R6</code>），与上游多系统主线解耦；并行包名 <code>dev.idroid.mt6993</code>，独立通信端口 <code>27062 / 27063</code>，可与官方版共存。
+  独立版本号（<code>R1 ~ R7</code>），与上游多系统主线解耦；并行包名 <code>dev.idroid.mt6993</code>，独立通信端口 <code>27062 / 27063</code>，可与官方版共存。
 </p>
 
 <p align="center">
-  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>下载最新版（天玑专版 R6）</strong></a> ·
+  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>下载最新版（天玑专版 R7）</strong></a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/download/v0.8.2-mt6993/demo-v0.8.2-mt6993.mp4">实机演示视频</a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8">经典留档（WP-8）</a> ·
   <a href="https://github.com/tiann/iDroid">上游项目</a>
@@ -34,7 +34,8 @@
 
 | 版本 | 核心内容 | 入口 |
 | :--- | :--- | :--- |
-| **`天玑专版 R6`（推荐 / Latest）** | 联发科 PowerHAL ADPF 31 线程上限与真实刷新率建会话 + 自定义照片壁纸全链路修复（不闪退、主屏不洋红、自动清理旧坏快照） | [前往下载](https://github.com/520Yui940/iDroid/releases/tag/v0.8.6-mt6993) |
+| **`天玑专版 R7`（推荐 / Latest）** | 新增启动前**机型自定义（关于本机）**，支持一键切换 iPhone 15 Pro Max / 16 Pro / 16 Pro Max / 17 Pro / 17 Pro Max / **18 Pro Max**（默认保持 iPhone 14 零副作用） | [前往下载](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r7) |
+| `天玑专版 R6` | 联发科 PowerHAL ADPF 31 线程上限与真实刷新率建会话 + 自定义照片壁纸全链路修复（不闪退、主屏不洋红、自动清理旧坏快照） | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.6-mt6993) |
 | `天玑专版 R4` | 新增 iOS 原生真灵动岛开关（默认关）、安卓一键导入图片/文件（带一键清理）、APK 瘦身至 46.7 MB | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.4-mt6993) |
 | `天玑专版 R2` | 严格一致缩放（默认 `2× · 780×1688`）+ 含实机录屏附件 `demo-v0.8.2-mt6993.mp4` | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.2-mt6993) |
 | `经典留档 WP-8` | 早期经典版本，原样留档不动 | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8) |
@@ -71,6 +72,7 @@
 - 默认 90Hz 刷新率（设置支持 60 / 90 / 120 Hz），新增启动前配置页与可开关的性能 HUD；
 - **Ultra-Lite 模式**：禁用 7 个无用常驻后台（`geod`、`mobilerepaird`、`replayd`、`safetyalertsd`、`sleepd`、`momentsd`、`tipsd`）；
 - 摘入上游 `#3501` **iOS 原生真灵动岛**（默认「关闭（最流畅）」，设置页可一键切「仅实时活动 / 常显」）；
+- 新增 **机型自定义（关于本机）**：设置页一键切换 `iPhone 15 Pro Max` / `16 Pro` / `16 Pro Max` / `17 Pro` / `17 Pro Max` / `18 Pro Max`（同步改 `sysctl` 与 IOKit 节点并自动刷新 `MobileGestalt` 缓存）；
 - 摘入上游 `#2806` + `#1815` **相册照片壁纸全链路修复**（无 HEVC 编码器时自动以 PNG/JPEG 保存；`_FBSSnapshot` 走标准 8-bit 色域避免 P3 双平面 `b3a8` 生成全零 ASTC 导致 Mali 渲染洋红主屏，并在开机前自动清理旧的全零 `.atx` 坏快照）；
 - 新增 **安卓一键导入图片 / 文件到 iOS**（设置页纯 Java 文件选择器复制到 iOS「文件 → 我的 iPhone」，带一键清理；**需保留 iOS 自带「文件」App**）；
 - 摘入上游 `#1735`（支持 `./Payload/` 前缀砸壳 IPA）与 `#3227`（中央目录读取，支持 TrollDecrypt 砸壳包）；

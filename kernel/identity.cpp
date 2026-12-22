@@ -18,6 +18,10 @@ namespace {
 Identity g_id;
 bool g_loaded = false;
 unsigned g_scale = 3;
+bool g_model_overridden = false;
+char g_model_number[16] = "MPUX3";
+char g_reg_model[16] = "A2649";
+char g_marketing_name[32] = "iPhone 14";
 
 void set(char* dst, size_t cap, const char* v) { snprintf(dst, cap, "%s", v); }
 
@@ -85,6 +89,45 @@ bool configure_display(const char* spec) {
   }
   return false;
 }
+
+bool configure_model(const char* preset) {
+  if (!preset || !*preset || !strcmp(preset, "default")) return true;
+  if (!phone()) return false;
+  struct ModelPreset {
+    const char* key;
+    const char* machine;
+    const char* board;
+    const char* target;
+    const char* model_num;
+    const char* reg_num;
+    const char* marketing;
+  };
+  static constexpr ModelPreset kPresets[] = {
+      {"iphone15pm", "iPhone16,2", "D84AP", "D84", "MU663", "A3106", "iPhone 15 Pro Max"},
+      {"iphone16p",  "iPhone17,1", "D93AP", "D93", "MYND3", "A3293", "iPhone 16 Pro"},
+      {"iphone16pm", "iPhone17,2", "D94AP", "D94", "MYW63", "A3296", "iPhone 16 Pro Max"},
+      {"iphone17p",  "iPhone18,1", "V53AP", "V53", "MG8G4", "A3523", "iPhone 17 Pro"},
+      {"iphone17pm", "iPhone18,2", "V54AP", "V54", "MG8L4", "A3526", "iPhone 17 Pro Max"},
+      {"iphone18pm", "iPhone19,3", "V64AP", "V64", "MF0L4", "A3626", "iPhone 18 Pro Max"},
+  };
+  for (const auto& p : kPresets) {
+    if (strcmp(preset, p.key)) continue;
+    set(g_id.machine, sizeof g_id.machine, p.machine);
+    set(g_id.board, sizeof g_id.board, p.board);
+    set(g_id.target_type, sizeof g_id.target_type, p.target);
+    set(g_model_number, sizeof g_model_number, p.model_num);
+    set(g_reg_model, sizeof g_reg_model, p.reg_num);
+    set(g_marketing_name, sizeof g_marketing_name, p.marketing);
+    g_model_overridden = true;
+    return true;
+  }
+  return false;
+}
+
+bool model_overridden() { return g_model_overridden; }
+const char* model_number() { return g_model_number; }
+const char* regulatory_model() { return g_reg_model; }
+const char* marketing_name() { return g_marketing_name; }
 
 bool phone() { return strncmp(get().machine, "iPhone", 6) == 0; }
 bool watch() { return strncmp(get().machine, "Watch", 5) == 0; }

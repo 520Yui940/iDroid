@@ -976,6 +976,33 @@ void load() {
     corner.s += u32(scale).s;
     set_prop(product->props, "display-corner-radius", std::move(corner));
   }
+  if (identity::phone() && identity::model_overridden()) {
+    const auto& id = identity::get();
+    auto cstr_data = [](const char* s) {
+      Value d;
+      d.t = Value::kData;
+      d.s.assign(s, strlen(s) + 1);
+      return d;
+    };
+    Value compat;
+    compat.t = Value::kData;
+    compat.s.append(id.board, strlen(id.board) + 1);
+    compat.s.append(id.machine, strlen(id.machine) + 1);
+    compat.s.append("AppleARM", 9);
+    for (auto& n : g_nodes) {
+      if (n.props.get("model")) set_prop(n.props, "model", cstr_data(id.machine));
+      if (n.props.get("compatible") && (n.cls == "AppleARMPE" || n.name == "device-tree" || &n == &g_nodes[0]))
+        set_prop(n.props, "compatible", compat);
+      if (n.props.get("product-description"))
+        set_prop(n.props, "product-description", cstr_data(identity::marketing_name()));
+      if (n.props.get("product-name"))
+        set_prop(n.props, "product-name", cstr_data(identity::marketing_name()));
+      if (n.props.get("model-number"))
+        set_prop(n.props, "model-number", cstr_data(identity::model_number()));
+      if (n.props.get("regulatory-model-number"))
+        set_prop(n.props, "regulatory-model-number", cstr_data(identity::regulatory_model()));
+    }
+  }
   sync_display_timing();
   size_disk();
   add_virtual_services();
