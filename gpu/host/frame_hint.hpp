@@ -106,10 +106,11 @@ class FrameHint {
     loaded_ = true;
   }
 
-  // A frame the window drew, `actual_ns` after the compositor's swap, against a refresh of
-  // `period_ns`. Nothing for a time of none, or a frame that took a second or more (a guest
-  // that stood still, not a frame).
-  void report(int64_t actual_ns, int64_t period_ns, int64_t start_ns = 0) {
+  // A frame the window drew (`drawn == true`) or waited out (`drawn == false`), `actual_ns`
+  // after the compositor's swap, against a refresh of `period_ns`. Stalled presents still
+  // report to ADPF so PowerHAL boosts on heavy frames (#2227), while only drawn frames enter
+  // swap-to-picture median statistics.
+  void report(int64_t actual_ns, int64_t period_ns, int64_t start_ns = 0, bool drawn = true) {
     if (actual_ns <= 0 || period_ns <= 0 || actual_ns >= kSecondNs) return;
     std::lock_guard<std::mutex> hold(lock_);
     if (!load()) return;
@@ -145,7 +146,7 @@ class FrameHint {
     } else {
       seams_.report(session_, reported_ns);
     }
-    note(now, actual_ns);
+    if (drawn) note(now, actual_ns);
   }
 
  private:

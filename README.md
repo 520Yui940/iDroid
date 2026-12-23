@@ -10,11 +10,11 @@
 
 <p align="center">
   面向天玑 9500（MT6993 / Mali-G1-Ultra MC12）与 12GB 内存机型的 <strong>iPhone（iOS 27）专用优化分支</strong>。<br>
-  独立版本号（<code>R1 ~ R7</code>），与上游多系统主线解耦；并行包名 <code>dev.idroid.mt6993</code>，独立通信端口 <code>27062 / 27063</code>，可与官方版共存。
+  独立版本号（<code>R1 ~ R8</code>），与上游多系统主线解耦；并行包名 <code>dev.idroid.mt6993</code>，独立通信端口 <code>27062 / 27063</code>，可与官方版共存。
 </p>
 
 <p align="center">
-  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>下载最新版（天玑专版 R7）</strong></a> ·
+  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>下载最新版（天玑专版 R8）</strong></a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/download/v0.8.2-mt6993/demo-v0.8.2-mt6993.mp4">实机演示视频</a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8">经典留档（WP-8）</a> ·
   <a href="https://github.com/tiann/iDroid">上游项目</a>
@@ -34,7 +34,8 @@
 
 | 版本 | 核心内容 | 入口 |
 | :--- | :--- | :--- |
-| **`天玑专版 R7`（推荐 / Latest）** | 新增启动前**机型自定义（关于本机）**，支持一键切换 iPhone 15 Pro Max / 16 Pro / 16 Pro Max / 17 Pro / 17 Pro Max / **18 Pro Max**（默认保持 iPhone 14 零副作用） | [前往下载](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r7) |
+| **`天玑专版 R8`（推荐 / Latest）** | 限制每进程空闲 GPU socket 池为 1（`#2668` 削减空闲线程与内存占用）+ 超时卡顿帧主动上报 ADPF 拉频并降低 `gpu-service` 锁竞争（`#2227`），90Hz 实测连续满帧零丢帧 | [前往下载](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r8) |
+| `天玑专版 R7` | 新增启动前**机型自定义（关于本机）**，支持一键切换 iPhone 15 Pro Max / 16 Pro / 16 Pro Max / 17 Pro / 17 Pro Max / **18 Pro Max**（默认保持 iPhone 14 零副作用） | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r7) |
 | `天玑专版 R6` | 联发科 PowerHAL ADPF 31 线程上限与真实刷新率建会话 + 自定义照片壁纸全链路修复（不闪退、主屏不洋红、自动清理旧坏快照） | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.6-mt6993) |
 | `天玑专版 R4` | 新增 iOS 原生真灵动岛开关（默认关）、安卓一键导入图片/文件（带一键清理）、APK 瘦身至 46.7 MB | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.4-mt6993) |
 | `天玑专版 R2` | 严格一致缩放（默认 `2× · 780×1688`）+ 含实机录屏附件 `demo-v0.8.2-mt6993.mp4` | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.2-mt6993) |
@@ -64,7 +65,7 @@
   - 摘入上游 `#1587`：nearest 像素采样器运行时 `TexelOffset` 改为中心坐标偏移，绕开 Mali 缺少 `VK_KHR_maintenance8` 导致的 `PhotosPosterProvider`（自定义照片壁纸）与 `MobileNotes`（备忘录图片）`MPSLibrary` 编译崩溃。
 - **`reims-vgpu` & `gpu-host`**（`gpu/patches/reims-vgpu/0028..0030`、`gpu/host/gpu-host.cpp`、`gpu/host/frame_hint.hpp`）：
   - 暴露线程安全 FFI 绕过 Ring-0 直通 `RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN`（`536`）查询（将该查询耗时从 ~70–166 ms/s 降至 ~1–3 ms/s）；
-  - 接入 Android API 35/36 ADPF（`createSessionUsingConfig` / `reportActualWorkDuration2` / `notifyWorkloadSpike`），摘入上游 `#3003`（`mali-event-hand` / `ImageReader-*` 分级）、`#4069`（联发科 PowerHAL 31 线程上限，规避 `size >= 32` 静默丢弃）与 `#3854`（按真实刷新率周期锚定建会话目标）；
+  - 接入 Android API 35/36 ADPF（`createSessionUsingConfig` / `reportActualWorkDuration2` / `notifyWorkloadSpike`），摘入上游 `#3003`（`mali-event-hand` / `ImageReader-*` 分级）、`#4069`（联发科 PowerHAL 31 线程上限，规避 `size >= 32` 静默丢弃）、`#3854`（按真实刷新率周期锚定建会话目标）、`#2227`（超时卡顿帧主动上报 ADPF 抢先拉频 + `gpu-service` 锁外唤醒）与 `#2668`（单进程空闲 plain GPU socket 池上限压至 1）；
   - 后台隐藏窗口降频节流。
 
 ### Android 应用层改动（`app/src/dev/idroid/panel/`）

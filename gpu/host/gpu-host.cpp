@@ -973,30 +973,38 @@ class Host {
           if (h.type == RGFX_MSG_PAD || h.size < sizeof h) continue;
           memcpy(&h, bytes.data(), sizeof h);
           if (h.type == kPresentCopied) {
-            std::lock_guard<std::mutex> hold(present_lock_);
-            auto pending = copies_.find(h.seqno);
-            if (pending != copies_.end()) {
-              pending->second = CopyState::kDrawn;
-              copy_changed_.notify_all();
+            bool woke = false;
+            {
+              std::lock_guard<std::mutex> hold(present_lock_);
+              auto pending = copies_.find(h.seqno);
+              if (pending != copies_.end()) {
+                pending->second = CopyState::kDrawn;
+                woke = true;
+              }
             }
+            if (woke) copy_changed_.notify_all();
             continue;
           }
           if (h.type == RGFX_EVT_COMPLETE && present_answered(h.seqno, status_of(bytes))) continue;
-          std::lock_guard<std::mutex> hold(lock_);
-          auto it = waiters_.find(h.seqno);
-          if (it != waiters_.end() && it->second.type == h.type) {
-            it->second.reply = std::move(bytes);
-            it->second.done = true;
-            replies_changed_.notify_all();
+          bool replied = false;
+          {
+            std::lock_guard<std::mutex> hold(lock_);
+            auto it = waiters_.find(h.seqno);
+            if (it != waiters_.end() && it->second.type == h.type) {
+              it->second.reply = std::move(bytes);
+              it->second.done = true;
+              replied = true;
+            }
           }
+          if (replied) replies_changed_.notify_all();
         }
         arm_control();
         if (load64(ring0_complete() + kProducer) == consumed_) break;
       }
       take_display_ring();
+      bool completed = false;
       {
         std::lock_guard<std::mutex> hold(lock_);
-        bool completed = false;
         for (auto& [id, c] : clients_) {
           bool client_woke = false;
           for (Queue& q : c->queues) {
@@ -1013,8 +1021,8 @@ class Host {
           }
           if (client_woke) c->wakes_changed.notify_all();
         }
-        if (completed) queues_changed_.notify_all();
       }
+      if (completed) queues_changed_.notify_all();
     }
   }
 
@@ -3127,13 +3135,13 @@ class Host {
       say("the display: no copy of surface %u's present after %d ms (%llu so far)", surface, kPresentDrawnMs,
           (unsigned long long)presents_not_drawn_.load());
     hold.unlock();
-    if (drawn && since_ns && period_ns && g_frame_hint) {
+    if (since_ns && period_ns && g_frame_hint) {
       struct timespec ts;
       clock_gettime(CLOCK_MONOTONIC, &ts);
       const uint64_t now = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
       if (now > since_ns)
         frame_hint_.report(static_cast<int64_t>(now - since_ns), static_cast<int64_t>(period_ns),
-                           static_cast<int64_t>(since_ns));
+                           static_cast<int64_t>(since_ns), drawn);
     }
     return kIOReturnSuccess;
   }

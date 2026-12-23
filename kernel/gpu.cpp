@@ -884,7 +884,9 @@ int32_t any_call(gpulink::Op op, std::initializer_list<uint64_t> in) {
     return r;
   }
   std::lock_guard<std::mutex> hold(g_plain_lock);
-  if (g_plain_pid == getpid() && g_plain.size() < 4) g_plain.push_back(fd);
+  // Cap idle plain GPU socket pool to one per process (#2668) to avoid accumulating dozens
+  // of idle gpu-client-* threads in gpu-host that crowd the 31-thread ADPF budget.
+  if (g_plain_pid == getpid() && g_plain.size() < 1) g_plain.push_back(fd);
   else ::close(fd);
   return r;
 }
