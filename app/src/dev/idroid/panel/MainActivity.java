@@ -542,8 +542,124 @@ public class MainActivity extends Activity {
         }
         if (savedInstanceState == null) handleQuickActions(getIntent());
         else pendingQuickActions = savedInstanceState.getBoolean("pending_quick_actions", false);
-        UpdateCheck.onLaunch(this);  // a newer release on GitHub: offered in a dialog
+        launchApproved = (Kernel.started() && !Kernel.ended())
+                || (savedInstanceState != null && savedInstanceState.getBoolean("launchApproved"));
+        if (!launchApproved && device == Device.PHONE) attachPreBootOverlay(root);
         if (savedInstanceState == null) maybeWarnBatteryOptimization();
+    }
+
+    private boolean launchApproved;
+    private boolean guestStarted;
+    private android.view.View preBootOverlay;
+    private android.widget.TextView preBootSummary;
+
+    private void attachPreBootOverlay(android.widget.FrameLayout root) {
+        boolean zh = "zh".equals(java.util.Locale.getDefault().getLanguage());
+        float d = getResources().getDisplayMetrics().density;
+        android.widget.LinearLayout overlay = new android.widget.LinearLayout(this);
+        overlay.setOrientation(android.widget.LinearLayout.VERTICAL);
+        overlay.setGravity(android.view.Gravity.CENTER);
+        overlay.setBackgroundColor(0xFF0B0C10);
+        int pad = Math.round(28 * d);
+        overlay.setPadding(pad, pad, pad, pad);
+        overlay.setClickable(true);
+
+        android.widget.TextView title = new android.widget.TextView(this);
+        title.setText("iDroid MT6993");
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(28);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setGravity(android.view.Gravity.CENTER);
+        overlay.addView(title);
+
+        android.widget.TextView sub = new android.widget.TextView(this);
+        sub.setText(zh ? "天玑 9500 专版 R11 · 0.12 高刷底座" : "Dimensity 9500 Edition R11 · 0.12 Base");
+        sub.setTextColor(0xFF8E95A5);
+        sub.setTextSize(13);
+        sub.setGravity(android.view.Gravity.CENTER);
+        android.widget.LinearLayout.LayoutParams subLp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = Math.round(6 * d);
+        overlay.addView(sub, subLp);
+
+        preBootSummary = new android.widget.TextView(this);
+        preBootSummary.setTextColor(0xFFB8C0D0);
+        preBootSummary.setTextSize(13);
+        preBootSummary.setGravity(android.view.Gravity.CENTER);
+        android.widget.LinearLayout.LayoutParams sumLp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        sumLp.topMargin = Math.round(22 * d);
+        sumLp.bottomMargin = Math.round(28 * d);
+        overlay.addView(preBootSummary, sumLp);
+
+        android.widget.TextView startBtn = new android.widget.TextView(this);
+        startBtn.setText(zh ? "启动 iOS" : "Start iOS");
+        startBtn.setTextSize(16);
+        startBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        startBtn.setTextColor(0xFF000000);
+        startBtn.setGravity(android.view.Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable startBg = new android.graphics.drawable.GradientDrawable();
+        startBg.setColor(0xFFFFFFFF);
+        startBg.setCornerRadius(24 * d);
+        startBtn.setBackground(startBg);
+        startBtn.setPadding(0, Math.round(14 * d), 0, Math.round(14 * d));
+        startBtn.setOnClickListener(v -> {
+            launchApproved = true;
+            overlay.setVisibility(android.view.View.GONE);
+            startGuestSession();
+        });
+        android.widget.LinearLayout.LayoutParams btnLp = new android.widget.LinearLayout.LayoutParams(
+                Math.round(220 * d), android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        overlay.addView(startBtn, btnLp);
+
+        android.widget.TextView settingsBtn = new android.widget.TextView(this);
+        settingsBtn.setText(zh ? "进入设置" : "Settings");
+        settingsBtn.setTextSize(15);
+        settingsBtn.setTextColor(0xFFE5E9F0);
+        settingsBtn.setGravity(android.view.Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable setBg = new android.graphics.drawable.GradientDrawable();
+        setBg.setColor(0xFF1C1F26);
+        setBg.setCornerRadius(24 * d);
+        settingsBtn.setBackground(setBg);
+        settingsBtn.setPadding(0, Math.round(13 * d), 0, Math.round(13 * d));
+        settingsBtn.setOnClickListener(v -> startActivity(new android.content.Intent(this, SettingsActivity.class)));
+        android.widget.LinearLayout.LayoutParams setLp = new android.widget.LinearLayout.LayoutParams(
+                Math.round(220 * d), android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        setLp.topMargin = Math.round(12 * d);
+        overlay.addView(settingsBtn, setLp);
+
+        preBootOverlay = overlay;
+        root.addView(overlay, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        refreshPreBootSummary();
+    }
+
+    private void refreshPreBootSummary() {
+        if (preBootSummary == null) return;
+        boolean zh = "zh".equals(java.util.Locale.getDefault().getLanguage());
+        android.content.SharedPreferences p = getSharedPreferences("panel", android.content.Context.MODE_PRIVATE);
+        String dm = p.getString(Kernel.DEVICE_MODEL, "default");
+        String modelLabel;
+        switch (dm) {
+            case "iPhone16,2": modelLabel = "iPhone 15 Pro Max"; break;
+            case "iPhone17,1": modelLabel = "iPhone 16 Pro"; break;
+            case "iPhone17,2": modelLabel = "iPhone 16 Pro Max"; break;
+            case "iPhone18,1": modelLabel = "iPhone 17 Pro"; break;
+            case "iPhone18,2": modelLabel = "iPhone 17 Pro Max"; break;
+            case "iPhone19,3": modelLabel = "iPhone 18 Pro Max"; break;
+            default: modelLabel = zh ? "默认 (iPhone 14)" : "Default (iPhone 14)"; break;
+        }
+        String island = p.getString(Kernel.DYNAMIC_ISLAND, "off");
+        String islandLabel = "always".equals(island) ? (zh ? "常显" : "Always")
+                : "activities".equals(island) ? (zh ? "仅实时活动" : "Activities") : (zh ? "关" : "Off");
+        Gpu.RefreshMode rm = Gpu.RefreshMode.current(this);
+        String hzLabel = rm == Gpu.RefreshMode.AUTO ? (zh ? "自动" : "Auto") : (rm.hz + " Hz");
+        preBootSummary.setText((zh ? "机型：" : "Model: ") + modelLabel
+                + (zh ? "  ·  灵动岛：" : "  ·  Island: ") + islandLabel
+                + (zh ? "  ·  帧率：" : "  ·  FPS: ") + hzLabel);
     }
 
     private Dialogs.Modal batteryDialog;
@@ -1451,6 +1567,7 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(out);
         out.putBoolean("pin_attempted", pinAttemptedThisVisit);
         out.putBoolean("pending_quick_actions", pendingQuickActions || recreatePendingQuickActions);
+        out.putBoolean("launchApproved", launchApproved);
     }
 
     @Override
@@ -1510,6 +1627,19 @@ public class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        if (Kernel.started() && !Kernel.ended()) launchApproved = true;
+        if (!launchApproved && preBootOverlay != null) {
+            preBootOverlay.setVisibility(android.view.View.VISIBLE);
+            refreshPreBootSummary();
+            return;
+        }
+        if (preBootOverlay != null) preBootOverlay.setVisibility(android.view.View.GONE);
+        startGuestSession();
+    }
+
+    private void startGuestSession() {
+        if (guestStarted) return;
+        guestStarted = true;
         started = true;
         startGeneration++;
         volumeHandler.removeCallbacks(stopLinkWhenLockSettles);  // back: the link stays
@@ -1870,6 +2000,11 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        if (!guestStarted) {
+            super.onStop();
+            return;
+        }
+        guestStarted = false;
         if (timerWake != null) { timerWake.stop(); timerWake = null; }
         started = false;
         lockEntryPending = true;  // coming back from here is an entry

@@ -35,7 +35,7 @@ final class Gpu {
     // Abstract socket names are shared with other boots, including hosts started by run-as.
     // Never reuse a name across launches, even when retrying the same device and driver.
     static String newSocket(boolean probe) {
-        return (probe ? "@dev.idroid.panel.gpu-probe." : "@dev.idroid.panel.gpu.") + UUID.randomUUID();
+        return (probe ? "@dev.idroid.mt6993.gpu-probe." : "@dev.idroid.mt6993.gpu.") + UUID.randomUUID();
     }
 
     /** The Metal bundle: the phone's, the watch's, and macOS's (Contents/MacOS layout). */
@@ -845,6 +845,8 @@ final class Gpu {
      */
     enum RefreshMode {
         AUTO(R.string.settings_refresh_auto, R.string.settings_refresh_auto_detail, 0),
+        HZ120(R.string.settings_refresh_120, R.string.settings_refresh_120_detail, 120),
+        HZ90(R.string.settings_refresh_90, R.string.settings_refresh_90_detail, 90),
         HZ60(R.string.settings_refresh_60, R.string.settings_refresh_60_detail, 60),
         HZ30(R.string.settings_refresh_30, R.string.settings_refresh_30_detail, 30);
 

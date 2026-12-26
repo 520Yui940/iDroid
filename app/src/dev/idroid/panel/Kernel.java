@@ -32,6 +32,8 @@ final class Kernel {
      * (also its idle pill): --dynamic-island's mode.
      */
     static final String DYNAMIC_ISLAND = "dynamic_island_mode";
+    /** In "panel" prefs: "default" or canonical identifier like "iPhone19,3" (--device-model). */
+    static final String DEVICE_MODEL = "device_model_mt6993";
     private static final String DEFAULT_PAD_SERIAL = "F2LXJ0NN0J31";
     private static final String DEFAULT_MAC_SERIAL = "C02MAC00IDRD";
     private static final String DEVICE_IDENTITY_PATH = "private/var/db/idroid/device-identity";
@@ -322,6 +324,11 @@ final class Kernel {
             if (!"off".equals(islandMode) && islandOverride == null) {
                 cmd.add("--dynamic-island");
                 cmd.add(islandMode);
+            }
+            String deviceModel = panelPrefs.getString(DEVICE_MODEL, "default");
+            if (!"default".equals(deviceModel) && !extra.contains("--device-model")) {
+                cmd.add("--device-model");
+                cmd.add(deviceModel);
             }
         }
         if (cpuDisplay) {

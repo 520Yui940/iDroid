@@ -602,7 +602,7 @@ public final class SettingsActivity extends Activity {
         LinearLayout g = group(null);
         ui.leadingRow(g, R.drawable.ic_ui_home_device, neutral,
                 getString(R.string.settings_device),
-                current.name + " · " + current.system + " " + current.version, null,
+                customModelName() + " · " + current.system + " " + current.version, null,
                 v -> go(Page.DEVICE));
         if (current == Device.MAC)
             desktopDetail = ui.leadingRow(g, R.drawable.ic_ui_home_desktop, neutral,
@@ -922,7 +922,7 @@ public final class SettingsActivity extends Activity {
 
         // DEVICE
         indexSetting(R.string.settings_device,
-                "system device switch ios ipados macos watchos tvos homeview 系统 设备 切换", Page.DEVICE,
+                "system device ios iphone model 系统 设备 机型", Page.DEVICE,
                 R.drawable.ic_ui_home_device, grey);
         indexSetting(R.string.settings_advanced,
                 "advanced serial download connection 高级 序列号 下载 连接", Page.DEVICE,
@@ -1123,6 +1123,7 @@ public final class SettingsActivity extends Activity {
         indexSetting(R.string.settings_refresh,
                 "refresh hz 120hz 90hz 60hz 30hz pro motion 刷新率 高刷 卡顿 自动 限帧 "
                         + searchTranslations(R.string.settings_refresh_auto,
+                                R.string.settings_refresh_120, R.string.settings_refresh_90,
                                 R.string.settings_refresh_60, R.string.settings_refresh_30),
                 Page.DISPLAY, R.drawable.ic_ui_home_display, indigo);
         String refreshTitle = getString(R.string.settings_refresh);
@@ -1389,9 +1390,6 @@ public final class SettingsActivity extends Activity {
         indexSetting(R.string.settings_update,
                 "update version release download ota 检查更新 版本 升级 下载", Page.ABOUT,
                 R.drawable.ic_ui_home_update, orange);
-        indexSetting(R.string.settings_beta,
-                "beta test pre release 测试版 预览版", Page.ABOUT,
-                R.drawable.ic_ui_home_update, orange);
         indexSetting(R.string.about_site,
                 "website site web 网站 官网", Page.ABOUT,
                 R.drawable.ic_ui_home_update, orange);
@@ -1460,15 +1458,44 @@ public final class SettingsActivity extends Activity {
         }
     }
 
+    private String customModelName() {
+        String dm = getSharedPreferences("panel", MODE_PRIVATE).getString(Kernel.DEVICE_MODEL, "default");
+        switch (dm) {
+            case "iPhone16,2": return "iPhone 15 Pro Max";
+            case "iPhone17,1": return "iPhone 16 Pro";
+            case "iPhone17,2": return "iPhone 16 Pro Max";
+            case "iPhone18,1": return "iPhone 17 Pro";
+            case "iPhone18,2": return "iPhone 17 Pro Max";
+            case "iPhone19,3": return "iPhone 18 Pro Max";
+            default: return Device.PHONE.name;
+        }
+    }
+
+    private void chooseCustomModel() {
+        boolean zh = "zh".equals(java.util.Locale.getDefault().getLanguage());
+        android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
+        String modelTitle = zh ? "机型自定义（关于本机）" : "Custom iPhone Model";
+        String[] modelLabels = zh
+                ? new String[]{"默认（iPhone 14）", "iPhone 15 Pro Max", "iPhone 16 Pro", "iPhone 16 Pro Max", "iPhone 17 Pro", "iPhone 17 Pro Max", "iPhone 18 Pro Max"}
+                : new String[]{"Default (iPhone 14)", "iPhone 15 Pro Max", "iPhone 16 Pro", "iPhone 16 Pro Max", "iPhone 17 Pro", "iPhone 17 Pro Max", "iPhone 18 Pro Max"};
+        String[] modelValues = {"default", "iPhone16,2", "iPhone17,1", "iPhone17,2", "iPhone18,1", "iPhone18,2", "iPhone19,3"};
+        int modelNow = Math.max(0, java.util.Arrays.asList(modelValues)
+                .indexOf(prefs.getString(Kernel.DEVICE_MODEL, "default")));
+        ui.choose(modelTitle, modelLabels, modelNow, which -> {
+            if (which == modelNow) return;
+            prefs.edit().putString(Kernel.DEVICE_MODEL, modelValues[which]).apply();
+            render();
+        });
+    }
+
     private void device() {
         title.setText(R.string.settings_device);
         Device current = Device.current(this);
+        boolean zh = "zh".equals(java.util.Locale.getDefault().getLanguage());
         LinearLayout g = group(null);
-        for (Device d : Device.listed()) {
-            boolean now = d == current;
-            String detail = d.system + " " + d.version + (now ? " · " + getString(R.string.settings_device_current) : "");
-            row(g, d.name, detail, v -> { if (!now) switchTo(d); });
-        }
+        row(g, customModelName(),
+                current.system + " " + current.version + " · " + (zh ? "点此切换伪装机型" : "Tap to change model"),
+                v -> chooseCustomModel());
         if ((current == Device.PHONE && current.installed(this)) || current == Device.WATCH) g = group(null);
         if (current == Device.PHONE && current.installed(this))
             row(g, getString(R.string.safe_start), getString(R.string.safe_detail), v -> safeStart());
@@ -1658,6 +1685,11 @@ public final class SettingsActivity extends Activity {
                 });
             });
             ui.footer(islandGroup, getString(R.string.settings_dynamic_island_detail));
+            boolean zh = "zh".equals(java.util.Locale.getDefault().getLanguage());
+            String modelTitle = zh ? "机型自定义（关于本机）" : "Custom iPhone Model";
+            LinearLayout modelGroup = group(null);
+            row(modelGroup, modelTitle, customModelName(), v -> chooseCustomModel());
+            ui.footer(modelGroup, zh ? "下次启动生效，切换后自动刷新 MobileGestalt 缓存" : "Applies on next boot; refreshes MobileGestalt cache automatically");
             ui.switchRow(group(null), getString(R.string.settings_lock_screen),
                     getString(R.string.settings_lock_screen_detail),
                     panelPrefs.getBoolean(LockScreen.LOCK_PREF, false),
@@ -3357,6 +3389,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void about() {
+        boolean zh = "zh".equals(java.util.Locale.getDefault().getLanguage());
         title.setText(R.string.settings_cat_about);
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.VERTICAL);
@@ -3365,35 +3398,29 @@ public final class SettingsActivity extends Activity {
         ImageView icon = new ImageView(this);
         icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
         head.addView(icon, new LinearLayout.LayoutParams(dp(88), dp(88)));
-        TextView name = label(head, "iDroid", 24, WHITE);
+        TextView name = label(head, "iDroid MT6993", 24, WHITE);
         name.setTypeface(Typeface.DEFAULT_BOLD);
         name.setPadding(0, dp(10), 0, 0);
         name.setGravity(Gravity.CENTER_HORIZONTAL);
-        label(head, getString(R.string.settings_version, version()), 14, GREY).setGravity(Gravity.CENTER_HORIZONTAL);
+        label(head, (zh ? "天玑 9500 专版 · " : "Dimensity 9500 Edition · ")
+                + getString(R.string.settings_version, version()), 14, GREY)
+                .setGravity(Gravity.CENTER_HORIZONTAL);
         body.addView(head);
 
         LinearLayout g = group(null);
-        updateDetail = row(g, getString(R.string.settings_update), getString(R.string.settings_version, version()), v -> checkUpdate());
-        if (checking || updateFinished) applyUpdateResult(updateDetail);
-        ui.switchRow(g, getString(R.string.settings_beta), getString(R.string.settings_beta_detail), UpdateCheck.beta(this),
-                (button, checked) -> {
-                    UpdateCheck.setBeta(this, checked);
-                    if (checked) {
-                        button.post(this::checkUpdate);  // what turning it on is for
-                    } else {
-                        clearUpdateResult();
-                        if (updateDetail != null) {
-                            updateDetail.setText(getString(R.string.settings_version, version()));
-                            updateDetail.setTextColor(GREY);
-                        }
-                    }
-                });
-        ui.footer(g, getString(R.string.settings_beta_note));
-        paragraph(getString(R.string.about_body));
+        row(g, getString(R.string.settings_update),
+                (zh ? "前往 GitHub Releases 查看新版 · " : "Check GitHub Releases · ") + version(),
+                v -> UpdateCheck.open(this, SOURCE + "/releases"));
+        paragraph(zh
+                ? "iDroid MT6993 是面向天玑 9500（Mali-G1-Ultra MC12）深度定制与精简的 iDroid 专版，基于上游 tiann/iDroid 开源项目构建，在 Android 设备上直接原生运行 iOS。"
+                : "iDroid MT6993 is a tailored build for MediaTek Dimensity 9500 (Mali-G1-Ultra MC12), based on the upstream tiann/iDroid open-source project.");
         g = group(null);
-        row(g, getString(R.string.about_site), "idroid.run", v -> UpdateCheck.open(this, SITE));
         row(g, getString(R.string.about_source), "github.com/" + UpdateCheck.REPO, v -> UpdateCheck.open(this, SOURCE));
-        row(g, getString(R.string.about_releases), null, v -> UpdateCheck.open(this, SOURCE + "/releases"));
+        row(g, getString(R.string.about_releases), "github.com/" + UpdateCheck.REPO + "/releases",
+                v -> UpdateCheck.open(this, SOURCE + "/releases"));
+        row(g, zh ? "上游项目 (Upstream)" : "Upstream project", "github.com/tiann/iDroid",
+                v -> UpdateCheck.open(this, "https://github.com/tiann/iDroid"));
+        row(g, getString(R.string.about_site), "idroid.run", v -> UpdateCheck.open(this, SITE));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
         paragraph(getString(R.string.about_firmware));
         paragraph(getString(R.string.about_trademark));

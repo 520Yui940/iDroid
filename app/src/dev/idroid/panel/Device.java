@@ -195,12 +195,9 @@ enum Device {
         return d;
     }
 
-    /**
-     * The devices in the order the guide and Settings list them: the phone, then the others
-     * from the nearest to it to the furthest.
-     */
+    /** MT6993 Dimensity 9500 edition: iPhone / iOS only (Mac/Watch/TV/iPad stripped). */
     static Device[] listed() {
-        return new Device[] {PHONE, PAD, MAC, WATCH, TV, HOMEVIEW};
+        return new Device[] {PHONE};
     }
 
     /** Whether this device's firmware is installed (Kernel.hasFirmware, for any device; makes no directory). */
@@ -430,14 +427,7 @@ enum Device {
     }
 
     static Device selected(Context c) {
-        Device d = PHONE;
-        try {
-            String name = new String(Files.readAllBytes(choice(c).toPath()), StandardCharsets.UTF_8).trim();
-            for (Device x : values()) if (x.model.equals(name)) d = x;
-        } catch (IOException e) {
-            // no choice made: the phone
-        }
-        return d;
+        return PHONE;
     }
 
     /** Makes the app this device from now on; through Kernel.switchTo, which ends the one that runs. */
