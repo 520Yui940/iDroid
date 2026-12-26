@@ -10,11 +10,11 @@
 
 <p align="center">
   A dedicated <strong>iPhone (iOS 27)</strong> optimization branch tailored for MediaTek Dimensity 9500 (MT6993 / Mali-G1-Ultra MC12) and 12 GB RAM devices.<br>
-  Independent release numbering (<code>R1 ~ R8</code>), decoupled from upstream's multi-OS mainline; parallel package <code>dev.idroid.mt6993</code> with isolated ports <code>27062 / 27063</code>, coexisting cleanly with official builds.
+  Independent release numbering (<code>R1 ~ R9</code>), decoupled from upstream's multi-OS mainline; parallel package <code>dev.idroid.mt6993</code> with isolated ports <code>27062 / 27063</code>, coexisting cleanly with official builds.
 </p>
 
 <p align="center">
-  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>Download Latest (MT6993 R8)</strong></a> ·
+  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>Download Latest (MT6993 R9)</strong></a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/download/v0.8.2-mt6993/demo-v0.8.2-mt6993.mp4">On-Device Demo Video</a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8">Classic Archive (WP-8)</a> ·
   <a href="https://github.com/tiann/iDroid">Upstream Project</a>
@@ -34,7 +34,8 @@
 
 | Release | Highlights | Link |
 | :--- | :--- | :--- |
-| **`MT6993 R8` (Recommended / Latest)** | Caps idle plain GPU socket pool to 1 per process (`#2668`) + reports stalled presents to ADPF and reduces `gpu-service` lock contention (`#2227`) for sustained 90 FPS with zero drops | [Download](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r8) |
+| **`MT6993 R9` (Recommended / Latest)** | Backports upstream `#5020` **ARM Mali command pool memory release** (releases pool memory after every 64 dynamic renderings to prevent VMA/mapping bloat, progressive slowdown, and 65,530 `max_map_count` crashes during long scrolling) | [Download](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r9) |
+| `MT6993 R8` | Caps idle plain GPU socket pool to 1 per process (`#2668`) + reports stalled presents to ADPF and reduces `gpu-service` lock contention (`#2227`) for sustained 90 FPS with zero drops | [View](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r8) |
 | `MT6993 R7` | Added pre-launch **Custom iPhone Model** selector (Settings > About): iPhone 15 Pro Max / 16 Pro / 16 Pro Max / 17 Pro / 17 Pro Max / **18 Pro Max** (defaults to iPhone 14 with zero side effects) | [View](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r7) |
 | `MT6993 R6` | MediaTek PowerHAL 31-thread ADPF cap & real refresh-target session creation + full custom photo wallpaper pipeline fix (no crash, no magenta home screen, auto-prune zero ATX snapshots) | [View](https://github.com/520Yui940/iDroid/releases/tag/v0.8.6-mt6993) |
 | `MT6993 R4` | Native iOS Dynamic Island toggle (off by default), one-tap Android-to-iOS file/photo import with cleanup, APK slimmed to 46.7 MB | [View](https://github.com/520Yui940/iDroid/releases/tag/v0.8.4-mt6993) |
@@ -56,13 +57,14 @@
 This branch stays on a lean, tuned single-OS iOS base and surgically backports high-value upstream fixes (`#1587`, `#1735`, `#1815`, `#2806`, `#3003`, `#3227`, `#3501`, `#3854`, `#4069`) without multi-OS bloat:
 
 ### GPU & Translation Patches (100% Open-Source, No Driver Blobs)
-- **`metal2vulkan`** (`gpu/patches/metal2vulkan/0049..0055`):
+- **`metal2vulkan`** (`gpu/patches/metal2vulkan/0049..0056`):
   - Enables Mali dynamic rendering via `VK_EXT_shader_tile_image`;
   - 128-bit `HostOvers` digest skips unchanged memory copies;
   - `TRANSIENT_ATTACHMENT` + `LAZILY_ALLOCATED` memoryless tile scratch;
   - Fixes camera compute pipeline `StorageTextureNumericType` and simdgroup scratch;
   - Deduplicates pass-start `ALL_COMMANDS` barriers and adds bounded `heap_image_requirements` caching;
-  - Backports upstream `#1587`: lowers runtime `TexelOffset` on nearest pixel samplers via centered coordinates, avoiding `VK_KHR_maintenance8` refusals that crashed `PhotosPosterProvider` (custom photo wallpapers) and `MobileNotes` (Notes image OCR) in `MPSLibrary`.
+  - Backports upstream `#1587`: lowers runtime `TexelOffset` on nearest pixel samplers via centered coordinates, avoiding `VK_KHR_maintenance8` refusals that crashed `PhotosPosterProvider` (custom photo wallpapers) and `MobileNotes` (Notes image OCR) in `MPSLibrary`;
+  - Backports upstream `#5020`: releases command pool memory (`RELEASE_RESOURCES`) on ARM's proprietary Mali driver after every 64 dynamic renderings, preventing `mmap` count bloat toward Linux's 65,530 limit during sustained UI scrolling.
 - **`reims-vgpu` & `gpu-host`** (`gpu/patches/reims-vgpu/0028..0030`, `gpu/host/gpu-host.cpp`, `gpu/host/frame_hint.hpp`):
   - Exposes a thread-safe FFI bypassing Ring-0 for `RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN` (`536`) queries (cutting query time from ~70–166 ms/s down to ~1–3 ms/s);
   - Integrates Android API 35/36 ADPF (`createSessionUsingConfig` / `reportActualWorkDuration2` / `notifyWorkloadSpike`), backporting `#3003` (`mali-event-hand` / `ImageReader-*` thread ranking), `#4069` (MediaTek PowerHAL 31-thread cap to avoid `size >= 32` silent drops), `#3854` (anchoring session creation to the real panel refresh target), `#2227` (reporting stalled presents to ADPF + out-of-lock notifications in `gpu-service`), and `#2668` (capping per-process idle plain GPU sockets to 1);

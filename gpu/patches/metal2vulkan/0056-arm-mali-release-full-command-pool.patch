@@ -1,0 +1,170 @@
+diff --git a/crates/metal2vulkan-runtime/src/blit/samples.rs b/crates/metal2vulkan-runtime/src/blit/samples.rs
+index e0a0346..579cd40 100644
+--- a/crates/metal2vulkan-runtime/src/blit/samples.rs
++++ b/crates/metal2vulkan-runtime/src/blit/samples.rs
+@@ -435,6 +435,7 @@ impl BlitCommandEncoder {
+                     max_depth: 1.0,
+                 };
+                 let faces = vk::StencilFaceFlags::FRONT_AND_BACK;
++                building.rendering();
+                 // SAFETY: the command buffer records outside any rendering and keeps the texture,
+                 // its attachment view and the buffer until it retires; the view is of the placed
+                 // level and layer, every aspect, in `layout` between the barriers, and the render
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index 382ff30..8d685d0 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -1570,6 +1570,13 @@ impl Building {
+     }
+ 
+     /// The hazard sets, once the command buffer records: they live with its recorder.
++    /// The primary recording begins a dynamic rendering ([`Recorder::rendering`]).
++    pub(crate) fn rendering(&mut self) {
++        if let Some(recorder) = &mut self.gpu.recorder {
++            recorder.rendering();
++        }
++    }
++
+     pub(crate) fn hazards(&mut self) -> &mut Hazards {
+         &mut self
+             .gpu
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 01a4b97..58389e9 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -1127,7 +1127,11 @@ impl Device {
+             claims: Mutex::new(HashMap::new()),
+             places: Places::new(),
+             filler: OnceLock::new(),
+-            recorders: Recorders::new(family),
++            recorders: Recorders::new(
++                family,
++                (vulkan12.driver_id == vk::DriverId::ARM_PROPRIETARY)
++                    .then_some(crate::record::RENDERINGS_MAX),
++            ),
+             work,
+             done,
+             reaper,
+diff --git a/crates/metal2vulkan-runtime/src/record.rs b/crates/metal2vulkan-runtime/src/record.rs
+index 188f838..48223f6 100644
+--- a/crates/metal2vulkan-runtime/src/record.rs
++++ b/crates/metal2vulkan-runtime/src/record.rs
+@@ -19,6 +19,12 @@ pub(crate) const IDLE_MAX: usize = 64;
+ /// 28 (Iris Xe), outside the moments a play's work drained; 48 is the most and a third.
+ pub(crate) const WARM: usize = 48;
+ 
++/// On Arm's proprietary driver, how many dynamic renderings ([`Recorder::rendering`]) a command
++/// pool records before its next reset releases its memory (#5020). Arm's driver (r54p3) keeps
++/// ~30 KB and two memory mappings in the pool per distinct `vkCmdBeginRendering`; releasing every
++/// 64 keeps scrolling Settings under ~8,500 mappings instead of hitting the 65,530 kernel limit.
++pub(crate) const RENDERINGS_MAX: u32 = 64;
++
+ /// A command pool and the command buffers allocated from it so far, the first `used` of them
+ /// recording or recorded, and the hazard sets of the Metal command buffer recording with it,
+ /// recycled with it so their table is not made again for each command buffer.
+@@ -28,10 +34,15 @@ pub(crate) struct Recorder {
+     used: usize,
+     secondary: Vec<vk::CommandBuffer>,
+     secondary_used: usize,
++    renderings: u32,
+     pub(crate) hazards: Hazards,
+ }
+ 
+ impl Recorder {
++    /// The primary recording begins a dynamic rendering.
++    pub(crate) fn rendering(&mut self) {
++        self.renderings = self.renderings.saturating_add(1);
++    }
+     /// The next command buffer, begun for one submission.
+     pub(crate) fn next(&mut self, device: &ash::Device) -> Result<vk::CommandBuffer, Error> {
+         let begin = vk::CommandBufferBeginInfo::default()
+@@ -208,6 +219,7 @@ pub(crate) fn end(
+ /// all.
+ pub(crate) struct Recorders {
+     family: u32,
++    renderings_max: Option<u32>,
+     idle: Mutex<Idle>,
+ }
+ 
+@@ -219,9 +231,10 @@ struct Idle {
+ }
+ 
+ impl Recorders {
+-    pub(crate) fn new(family: u32) -> Recorders {
++    pub(crate) fn new(family: u32, renderings_max: Option<u32>) -> Recorders {
+         Recorders {
+             family,
++            renderings_max,
+             idle: Mutex::new(Idle::default()),
+         }
+     }
+@@ -247,6 +260,7 @@ impl Recorders {
+             used: 0,
+             secondary: Vec::new(),
+             secondary_used: 0,
++            renderings: 0,
+             hazards: Hazards::default(),
+         })
+     }
+@@ -265,10 +279,16 @@ impl Recorders {
+     /// its memory then goes among the released ones, and holds it until its next use.
+     pub(crate) fn give_back(&self, core: &Core, mut recorder: Recorder) {
+         let warm = lock(&self.idle).warm.len() < WARM;
+-        let flags = match warm {
++        let full = self
++            .renderings_max
++            .is_some_and(|max| recorder.renderings >= max);
++        let flags = match warm && !full {
+             true => vk::CommandPoolResetFlags::empty(),
+             false => vk::CommandPoolResetFlags::RELEASE_RESOURCES,
+         };
++        if flags.contains(vk::CommandPoolResetFlags::RELEASE_RESOURCES) {
++            recorder.renderings = 0;
++        }
+         // SAFETY: no command buffer of the pool is pending. A failed reset (a lost device) leaves
+         // the pool to be destroyed.
+         let reset = unsafe { core.device.reset_command_pool(recorder.pool, flags) };
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 88d4679..d2d5e85 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -1521,6 +1521,7 @@ unsafe fn record_ycbcr_draw(
+         .layer_count(1)
+         .color_attachments(attachments);
+     let (bind, first) = building.bind_graphics(core, pipeline);
++    building.rendering();
+     // SAFETY: caller's contract.
+     unsafe {
+         device.cmd_begin_rendering(command, &info);
+@@ -5600,6 +5601,9 @@ impl RenderCommandEncoder {
+                 trace.discard(mask);
+             }
+         } else {
++            if self.pass.objects.is_none() {
++                building.rendering();
++            }
+             // SAFETY: same as begin. Keep subsequent recording valid. Commit will fail.
+             unsafe { self.pass.begin(device, primary, false) }
+         }
+@@ -5613,6 +5617,11 @@ impl RenderCommandEncoder {
+     /// Opens an inline rendering on demand before the first in-pass command or `end`.
+     fn ensure_pass_open(&mut self) {
+         if !self.pass_open {
++            if self.pass.objects.is_none() {
++                if let Some(building) = self.building.as_mut() {
++                    building.rendering();
++                }
++            }
+             // SAFETY: the command buffer records outside any render pass and keeps each
+             // attachment's texture until it retires; each attachment, and each stand-in, is in the
+             // layout the pass names.
+@@ -5652,6 +5661,9 @@ impl RenderCommandEncoder {
+         }
+         building.count(Metric::RenderingInterrupts);
+         let recorded = record(building, core);
++        if self.pass.objects.is_none() {
++            building.rendering();
++        }
+         // SAFETY: the command buffer records outside any rendering and keeps each attachment's
+         // texture until it retires; each attachment stays in the layout the pass renders it in,
+         // and what `record` recorded orders itself after the rendering and before the next by
