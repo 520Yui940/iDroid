@@ -10,11 +10,11 @@
 
 <p align="center">
   面向天玑 9500（MT6993 / Mali-G1-Ultra MC12）与 12GB 内存机型的 <strong>iPhone（iOS 27）专用优化分支</strong>。<br>
-  独立版本号（<code>R1 ~ R9</code>），与上游多系统主线解耦；并行包名 <code>dev.idroid.mt6993</code>，独立通信端口 <code>27062 / 27063</code>，可与官方版共存。
+  独立版本号（<code>R1 ~ R10</code>），与上游多系统主线解耦；并行包名 <code>dev.idroid.mt6993</code>，独立通信端口 <code>27062 / 27063</code>，可与官方版共存。
 </p>
 
 <p align="center">
-  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>下载最新版（天玑专版 R9）</strong></a> ·
+  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>下载最新版（天玑专版 R10）</strong></a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/download/v0.8.2-mt6993/demo-v0.8.2-mt6993.mp4">实机演示视频</a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8">经典留档（WP-8）</a> ·
   <a href="https://github.com/tiann/iDroid">上游项目</a>
@@ -34,7 +34,8 @@
 
 | 版本 | 核心内容 | 入口 |
 | :--- | :--- | :--- |
-| **`天玑专版 R9`（推荐 / Latest）** | 摘入上游 `#5020` **ARM Mali 专属 command pool 内存/映射防爆修复**（每 64 次动态渲染释放一次池内存，防止滑列表映射数暴涨掉帧或触发 65,530 上限崩溃） | [前往下载](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r9) |
+| **`天玑专版 R10`（推荐 / Latest）** | 干掉 300ms Home 键双击等待延迟（`#5143`）+ iOS App 冷启动暴速三件套：不可变系统路径缓存 + 64 分片 `ulock` 无锁快路径（`#5179`）+ Darwin `madvise`/`fcntl` 文件预读（`#5198`） | [前往下载](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r10) |
+| `天玑专版 R9` | 摘入上游 `#5020` **ARM Mali 专属 command pool 内存/映射防爆修复**（每 64 次动态渲染释放一次池内存，防止滑列表映射数暴涨掉帧或触发 65,530 上限崩溃） | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r9) |
 | `天玑专版 R8` | 限制每进程空闲 GPU socket 池为 1（`#2668` 削减空闲线程与内存占用）+ 超时卡顿帧主动上报 ADPF 拉频并降低 `gpu-service` 锁竞争（`#2227`），90Hz 实测连续满帧零丢帧 | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r8) |
 | `天玑专版 R7` | 新增启动前**机型自定义（关于本机）**，支持一键切换 iPhone 15 Pro Max / 16 Pro / 16 Pro Max / 17 Pro / 17 Pro Max / **18 Pro Max**（默认保持 iPhone 14 零副作用） | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r7) |
 | `天玑专版 R6` | 联发科 PowerHAL ADPF 31 线程上限与真实刷新率建会话 + 自定义照片壁纸全链路修复（不闪退、主屏不洋红、自动清理旧坏快照） | [查看版本](https://github.com/520Yui940/iDroid/releases/tag/v0.8.6-mt6993) |
@@ -54,7 +55,7 @@
 
 ## 本专版核心优化与特性
 
-本分支基于稳定的单系统 iOS 底座持续深度调优，并精准摘入多项上游核心修复（`#1587`、`#1735`、`#1815`、`#2806`、`#3003`、`#3227`、`#3501`、`#3854`、`#4069`），不引入多系统膨胀负担：
+本分支基于稳定的单系统 iOS 底座持续深度调优，并精准摘入多项上游核心修复（`#1587`、`#1735`、`#1815`、`#2227`、`#2668`、`#2806`、`#3003`、`#3227`、`#3501`、`#3854`、`#4069`、`#5020`、`#5143`、`#5179`、`#5198`），不引入多系统膨胀负担：
 
 ### GPU / 图形翻译补丁（纯开源，不动闭源驱动）
 - **`metal2vulkan`**（`gpu/patches/metal2vulkan/0049..0056`）：
@@ -76,6 +77,7 @@
 - **Ultra-Lite 模式**：禁用 7 个无用常驻后台（`geod`、`mobilerepaird`、`replayd`、`safetyalertsd`、`sleepd`、`momentsd`、`tipsd`）；
 - 摘入上游 `#3501` **iOS 原生真灵动岛**（默认「关闭（最流畅）」，设置页可一键切「仅实时活动 / 常显」）；
 - 新增 **机型自定义（关于本机）**：设置页一键切换 `iPhone 15 Pro Max` / `16 Pro` / `16 Pro Max` / `17 Pro` / `17 Pro Max` / `18 Pro Max`（同步改 `sysctl` 与 IOKit 节点并自动刷新 `MobileGestalt` 缓存）；
+- **内核冷启动与交互优化**（`#5143` / `#5179` / `#5198`）：开启 `SBDisableHomeButtonDoublePress` 干掉 300ms Home 键延迟；iOS 解锁不可变系统路径缓存 `g_sys_cache` + 64 分片 `ulock` 无锁快路径；真正落实 Darwin `madvise` 与 `fcntl(F_RDADVISE/F_SPECULATIVE_READ/F_RDAHEAD)` 文件预读；
 - 摘入上游 `#2806` + `#1815` **相册照片壁纸全链路修复**（无 HEVC 编码器时自动以 PNG/JPEG 保存；`_FBSSnapshot` 走标准 8-bit 色域避免 P3 双平面 `b3a8` 生成全零 ASTC 导致 Mali 渲染洋红主屏，并在开机前自动清理旧的全零 `.atx` 坏快照）；
 - 新增 **安卓一键导入图片 / 文件到 iOS**（设置页纯 Java 文件选择器复制到 iOS「文件 → 我的 iPhone」，带一键清理；**需保留 iOS 自带「文件」App**）；
 - 摘入上游 `#1735`（支持 `./Payload/` 前缀砸壳 IPA）与 `#3227`（中央目录读取，支持 TrollDecrypt 砸壳包）；

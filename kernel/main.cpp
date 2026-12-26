@@ -212,24 +212,22 @@ int main(int argc, char** argv) {
     hostlink::g_volume_socket = strdup((d + "/volume.sock").c_str());
   }
   {
-    // An idle Dynamic Island is a CAGainMapLayer (#3501). SBAlwaysRenderSystemApertureFillOnGPU
-    // draws its fill into the frame when --dynamic-island always is selected.
+    // SpringBoard managed preferences:
+    // - SBDisableHomeButtonDoublePress (#5143) eliminates the 300 ms Home exit delay.
+    // - SBAlwaysRenderSystemApertureFillOnGPU (#3501) draws Dynamic Island fill when --dynamic-island always.
     const std::string managed = std::string(root) + "/Library/Managed Preferences";
     const std::string fill = managed + "/mobile/com.apple.springboard.plist";
-    if (island_fill) {
-      mkdir(managed.c_str(), 0755);
-      mkdir((managed + "/mobile").c_str(), 0755);
-      if (FILE* f = fopen(fill.c_str(), "w")) {
-        fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-              "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
-              "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-              "<plist version=\"1.0\"><dict>"
-              "<key>SBAlwaysRenderSystemApertureFillOnGPU</key><true/>"
-              "</dict></plist>\n", f);
-        fclose(f);
-      }
-    } else {
-      unlink(fill.c_str());
+    mkdir(managed.c_str(), 0755);
+    mkdir((managed + "/mobile").c_str(), 0755);
+    if (FILE* f = fopen(fill.c_str(), "w")) {
+      fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+            "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\"><dict>"
+            "<key>SBDisableHomeButtonDoublePress</key><true/>", f);
+      if (island_fill) fputs("<key>SBAlwaysRenderSystemApertureFillOnGPU</key><true/>", f);
+      fputs("</dict></plist>\n", f);
+      fclose(f);
     }
   }
   {
@@ -246,6 +244,7 @@ int main(int argc, char** argv) {
     }
   }
   shm::init();
+  path::init_sys_cache_gen(shm::make<std::atomic<uint32_t>>());
   iokit::init_panel_power();
   battery::init();  // before the first fork: every guest process reads the same report
   wifi::init();

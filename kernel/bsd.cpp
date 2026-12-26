@@ -433,7 +433,11 @@ Sys do_mmap(const uint64_t* a) {
     if (fstat(fd, &st) == 0 && st.st_size > off) {
       uint64_t in_file = static_cast<uint64_t>(st.st_size - off);
       const uint64_t bytes = (in_file < len ? in_file : len) & ~3ull;
+      const bool seq = bytes >= 64 * 1024;
+      const uint64_t seq_len = std::min<uint64_t>((bytes + 4095ull) & ~4095ull, len);
+      if (seq) (void)madvise(r, seq_len, MADV_SEQUENTIAL);
       loader::rewrite_tpidrro(addr, bytes);
+      if (seq) (void)madvise(r, seq_len, MADV_NORMAL);
       if (prot == (PROT_READ | PROT_EXEC)) isa_compat::note_image(addr, bytes);
     }
     mprotect(r, len, prot);
@@ -517,12 +521,35 @@ Sys do_fcntl(const uint64_t* a) {
       return Sys::ok();
     }
     case 48:   // F_NOCACHE
-    case 44:   // F_RDADVISE
-    case 45:   // F_RDAHEAD
     case 51:   // F_FULLFSYNC
     case 85:   // F_BARRIERFSYNC
-    case 101:  // F_SPECULATIVE_READ
       return Sys::ok();
+    case 44:   // F_RDADVISE
+    case 45:   // F_RDAHEAD
+    case 101: { // F_SPECULATIVE_READ (#5198)
+      struct stat st;
+      if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        constexpr uint64_t kMaxAdvise = 16ull * 1024 * 1024;
+        if (cmd == 44 && arg && vm::range_in_guest(arg, 12)) {
+          struct { int64_t ra_offset; int32_t ra_count; } ra{};
+          memcpy(&ra, gp<uint8_t>(arg), sizeof ra);
+          if (ra.ra_offset >= 0 && ra.ra_count > 0) {
+            off_t cnt = static_cast<off_t>(std::min<uint64_t>(static_cast<uint64_t>(ra.ra_count), kMaxAdvise));
+            (void)posix_fadvise(fd, static_cast<off_t>(ra.ra_offset), cnt, POSIX_FADV_WILLNEED);
+          }
+        } else if (cmd == 101 && arg && vm::range_in_guest(arg, 24)) {
+          struct { uint32_t fl; uint32_t res; int64_t off; int64_t len; } sr{};
+          memcpy(&sr, gp<uint8_t>(arg), sizeof sr);
+          if (sr.off >= 0 && sr.len > 0) {
+            off_t cnt = static_cast<off_t>(std::min<uint64_t>(static_cast<uint64_t>(sr.len), kMaxAdvise));
+            (void)posix_fadvise(fd, static_cast<off_t>(sr.off), cnt, POSIX_FADV_WILLNEED);
+          }
+        } else if (cmd == 45) {
+          (void)posix_fadvise(fd, 0, 0, arg ? POSIX_FADV_NORMAL : POSIX_FADV_RANDOM);
+        }
+      }
+      return Sys::ok();
+    }
     case 59:   // F_ADDSIGS
     case 61:   // F_ADDFILESIGS
     case 97:   // F_ADDFILESIGS_RETURN (dyld: code signature registered; nothing to check)
@@ -1099,21 +1126,46 @@ Sys psynch_rw_unlock(const uint64_t* a) {
 // Waiters per unfair-lock address in this process. XNU returns how many waiters remain
 // after this one leaves: libplatform keeps the lock's "waiters" bit from it (its unlock
 // then wakes the next one), and pthread_dependency_wait_np accepts only 0.
-struct UlockWaiters {
+// Sharded into 64 independent stripes so concurrent unfair locks do not serialize on a
+// process-global lock, with a lock-free per-stripe waiter count (#5179).
+struct UlockWaiterSlot {
   uint64_t addr;
   int32_t n;
 };
-constexpr int kUlockSlots = 512;
-UlockWaiters g_ulock_waiters[kUlockSlots];
-std::atomic<int> g_ulock_waiters_lock{0};
+constexpr size_t kUlockStripes = 64;
+constexpr size_t kUlockStripeSlots = 16;
+constexpr size_t kUlockOverflowSlots = 512;
+struct alignas(64) UlockStripe {
+  std::atomic<int> lock{0};
+  std::atomic<uint32_t> total{0};
+  UlockWaiterSlot slots[kUlockStripeSlots]{};
+};
+UlockStripe g_ulock_stripes[kUlockStripes];
+std::atomic<int> g_ulock_overflow_lock{0};
+std::atomic<uint32_t> g_ulock_overflow_total{0};
+UlockWaiterSlot g_ulock_overflow[kUlockOverflowSlots];
+
+inline UlockStripe& ulock_stripe(uint64_t addr) {
+  return g_ulock_stripes[(static_cast<uint32_t>(addr >> 2) * 0x9e3779b1u) >> 26];
+}
+inline void spin_lock(std::atomic<int>& lk) {
+  while (lk.exchange(1, std::memory_order_acquire)) sched_yield();
+}
+inline void spin_unlock(std::atomic<int>& lk) { lk.store(0, std::memory_order_release); }
 
 }  // namespace
 
 void reset_sync_after_fork() {
   bsd_aio::reset();
   memobj::reset_lock_after_fork();
-  for (auto& w : g_ulock_waiters) w = {0, 0};
-  g_ulock_waiters_lock.store(0);
+  for (auto& s : g_ulock_stripes) {
+    s.lock.store(0, std::memory_order_relaxed);
+    s.total.store(0, std::memory_order_relaxed);
+    for (auto& w : s.slots) w = {0, 0};
+  }
+  g_ulock_overflow_lock.store(0, std::memory_order_relaxed);
+  g_ulock_overflow_total.store(0, std::memory_order_relaxed);
+  for (auto& w : g_ulock_overflow) w = {0, 0};
   for (auto& g : g_mutex_grants) {
     g.addr.store(0);
     g.grants.store(0);
@@ -1145,47 +1197,119 @@ Sys psynch_mutexdrop(uint64_t m) {
   return Sys::ok(0);
 }
 
-void ulock_waiters_lock() {
-  while (g_ulock_waiters_lock.exchange(1, std::memory_order_acquire)) sched_yield();
+int32_t ulock_waiter_count(uint64_t addr) {
+  UlockStripe& s = ulock_stripe(addr);
+  if (s.total.load(std::memory_order_acquire) == 0) return 0;
+  spin_lock(s.lock);
+  for (const auto& w : s.slots) {
+    if (w.n > 0 && w.addr == addr) {
+      int32_t n = w.n;
+      spin_unlock(s.lock);
+      return n;
+    }
+  }
+  int32_t n = 0;
+  if (g_ulock_overflow_total.load(std::memory_order_acquire) > 0) {
+    spin_lock(g_ulock_overflow_lock);
+    for (const auto& w : g_ulock_overflow) {
+      if (w.n > 0 && w.addr == addr) { n = w.n; break; }
+    }
+    spin_unlock(g_ulock_overflow_lock);
+  }
+  spin_unlock(s.lock);
+  return n;
 }
-void ulock_waiters_unlock() { g_ulock_waiters_lock.store(0, std::memory_order_release); }
 
 void ulock_waiter_enter(uint64_t addr) {
-  ulock_waiters_lock();
+  UlockStripe& s = ulock_stripe(addr);
+  spin_lock(s.lock);
   int free_slot = -1;
-  for (int i = 0; i < kUlockSlots; ++i) {
-    if (g_ulock_waiters[i].n > 0 && g_ulock_waiters[i].addr == addr) {
-      ++g_ulock_waiters[i].n;
-      ulock_waiters_unlock();
+  for (size_t i = 0; i < kUlockStripeSlots; ++i) {
+    if (s.slots[i].n > 0 && s.slots[i].addr == addr) {
+      ++s.slots[i].n;
+      s.total.fetch_add(1, std::memory_order_seq_cst);
+      spin_unlock(s.lock);
       return;
     }
-    if (free_slot < 0 && g_ulock_waiters[i].n == 0) free_slot = i;
+    if (free_slot < 0 && s.slots[i].n == 0) free_slot = static_cast<int>(i);
   }
-  if (free_slot >= 0) g_ulock_waiters[free_slot] = {addr, 1};
-  ulock_waiters_unlock();
+  if (free_slot < 0 || g_ulock_overflow_total.load(std::memory_order_acquire) > 0) {
+    spin_lock(g_ulock_overflow_lock);
+    int ov_free = -1;
+    for (size_t i = 0; i < kUlockOverflowSlots; ++i) {
+      if (g_ulock_overflow[i].n > 0 && g_ulock_overflow[i].addr == addr) {
+        ++g_ulock_overflow[i].n;
+        g_ulock_overflow_total.fetch_add(1, std::memory_order_release);
+        s.total.fetch_add(1, std::memory_order_seq_cst);
+        spin_unlock(g_ulock_overflow_lock);
+        spin_unlock(s.lock);
+        return;
+      }
+      if (ov_free < 0 && g_ulock_overflow[i].n == 0) ov_free = static_cast<int>(i);
+    }
+    if (free_slot < 0) {
+      if (ov_free >= 0) {
+        g_ulock_overflow[ov_free] = {addr, 1};
+        g_ulock_overflow_total.fetch_add(1, std::memory_order_release);
+      }
+      s.total.fetch_add(1, std::memory_order_seq_cst);
+      spin_unlock(g_ulock_overflow_lock);
+      spin_unlock(s.lock);
+      return;
+    }
+    spin_unlock(g_ulock_overflow_lock);
+  }
+  s.slots[free_slot] = {addr, 1};
+  s.total.fetch_add(1, std::memory_order_seq_cst);
+  spin_unlock(s.lock);
 }
 
-// Leaves and returns the waiters that remain.
-int ulock_waiter_leave(uint64_t addr) {
-  ulock_waiters_lock();
-  int left = 0;
-  for (auto& w : g_ulock_waiters)
+// Leaves and returns the waiters that remain on this exact address.
+int32_t ulock_waiter_leave(uint64_t addr) {
+  UlockStripe& s = ulock_stripe(addr);
+  spin_lock(s.lock);
+  for (auto& w : s.slots) {
     if (w.n > 0 && w.addr == addr) {
-      left = --w.n;
-      break;
+      int32_t left = --w.n;
+      s.total.fetch_sub(1, std::memory_order_acq_rel);
+      spin_unlock(s.lock);
+      return left;
     }
-  ulock_waiters_unlock();
+  }
+  int32_t left = 0;
+  if (g_ulock_overflow_total.load(std::memory_order_acquire) > 0) {
+    spin_lock(g_ulock_overflow_lock);
+    for (auto& w : g_ulock_overflow) {
+      if (w.n > 0 && w.addr == addr) {
+        left = --w.n;
+        g_ulock_overflow_total.fetch_sub(1, std::memory_order_acq_rel);
+        break;
+      }
+    }
+    spin_unlock(g_ulock_overflow_lock);
+  }
+  s.total.fetch_sub(1, std::memory_order_acq_rel);
+  spin_unlock(s.lock);
   return left;
 }
 
 Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_ns) {
   uint32_t type = op & 0xFF;
   bool shared = ulock_shared(type);
-  if (!vm::range_in_guest(addr, ulock_64(type) ? 8 : 4)) return ulock_result(op, d::EFAULT_);
-  if (ulock_64(type)) {
+  bool is64 = ulock_64(type);
+  bool unfair = type == 2 || type == 4;
+  if (!vm::range_in_guest(addr, is64 ? 8 : 4)) return ulock_result(op, d::EFAULT_);
+  if (addr & 3) return ulock_result(op, d::EINVAL_);
+  if (is64) {
     uint64_t cur;
     memcpy(&cur, gp<uint8_t>(addr), 8);
     if (cur != value) return ulock_result(op, 0);
+  } else {
+    uint32_t cur = __atomic_load_n(gp<const uint32_t>(addr), __ATOMIC_ACQUIRE);
+    if (cur != static_cast<uint32_t>(value)) {
+      uint64_t left = type == 2 ? static_cast<uint64_t>(ulock_waiter_count(addr)) : 1;
+      return unfair ? Sys::ok(left) : ulock_result(op, 0);
+    }
   }
   struct timespec ts, *tp = nullptr;
   if (timeout_ns) {
@@ -1193,13 +1317,21 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
     ts.tv_nsec = static_cast<long>(timeout_ns % 1000000000ull);
     tp = &ts;
   }
-  // Unfair locks report the waiters that remain (process-private ones are counted here;
-  // a shared one across processes reports one, which costs at most a needless wake).
-  bool unfair = type == 2 || type == 4;
   if (type == 2) ulock_waiter_enter(addr);
-  long r = syscall(SYS_futex, addr, shared ? FUTEX_WAIT : FUTEX_WAIT_PRIVATE,
-                   static_cast<uint32_t>(value), tp, 0, 0);
-  int err = r < 0 ? errno : 0;
+  int err = 0;
+  bool did_futex = true;
+  if (type == 2) {
+    uint32_t cur = __atomic_load_n(gp<const uint32_t>(addr), __ATOMIC_ACQUIRE);
+    if (cur != static_cast<uint32_t>(value)) {
+      did_futex = false;
+      err = EAGAIN;
+    }
+  }
+  if (did_futex) {
+    long r = syscall(SYS_futex, addr, shared ? FUTEX_WAIT : FUTEX_WAIT_PRIVATE,
+                     static_cast<uint32_t>(value), tp, 0, 0);
+    err = r < 0 ? errno : 0;
+  }
   uint64_t left = type == 2 ? static_cast<uint64_t>(ulock_waiter_leave(addr)) : 1;
   if (err == ETIMEDOUT) return ulock_result(op, d::ETIMEDOUT_);
   if (err == EINTR) return ulock_result(op, d::EINTR_);
@@ -1211,6 +1343,13 @@ Sys do_ulock_wake(uint32_t op, uint64_t addr) {
   uint32_t type = op & 0xFF;
   bool shared = ulock_shared(type);
   bool all = op & 0x100;  // ULF_WAKE_ALL
+  if (type == 2) {
+    if (!vm::range_in_guest(addr, 4)) return ulock_result(op, d::EFAULT_);
+    if (addr & 3) return ulock_result(op, d::EINVAL_);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (ulock_stripe(addr).total.load(std::memory_order_relaxed) == 0)
+      return ulock_result(op, d::ENOENT_);
+  }
   long r = syscall(SYS_futex, addr, shared ? FUTEX_WAKE : FUTEX_WAKE_PRIVATE, all ? 0x7fffffff : 1, 0, 0, 0);
   if (r < 0) return ulock_result(op, d::err(errno));
   if (r == 0) return ulock_result(op, d::ENOENT_);
@@ -1845,6 +1984,26 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if ((a[2] == 5 || a[2] == 7) && a[1] && vm::range_in_guest(a[0], a[1])) {
         uint64_t plo = (a[0] + 4095) & ~4095ull, phi = (a[0] + a[1]) & ~4095ull;
         if (plo < phi) madvise(reinterpret_cast<void*>(plo), phi - plo, 8 /*MADV_FREE*/);
+      }
+      // Honor Darwin MADV_NORMAL(0)/RANDOM(1)/SEQUENTIAL(2)/WILLNEED(3) (#5198).
+      if (a[2] <= 3 && a[1] && vm::range_in_guest(a[0], a[1])) {
+        static constexpr int kLinuxAdv[4] = {MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MADV_WILLNEED};
+        uint64_t plo = a[0] & ~4095ull;
+        uint64_t phi = (a[0] + a[1] + 4095ull) & ~4095ull;
+        if (phi > plo) {
+          uint64_t len = phi - plo;
+          if (a[2] == 3) {
+            constexpr uint64_t kCap = 16ull * 1024 * 1024;
+            constexpr uint64_t kChunk = 1024 * 1024;
+            if (len > kCap) len = kCap;
+            for (uint64_t done = 0; done < len; done += kChunk) {
+              uint64_t n = std::min(kChunk, len - done);
+              (void)madvise(reinterpret_cast<void*>(plo + done), n, MADV_WILLNEED);
+            }
+          } else {
+            (void)madvise(reinterpret_cast<void*>(plo), len, kLinuxAdv[a[2]]);
+          }
+        }
       }
       return Sys::ok();
     }

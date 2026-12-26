@@ -10,11 +10,11 @@
 
 <p align="center">
   A dedicated <strong>iPhone (iOS 27)</strong> optimization branch tailored for MediaTek Dimensity 9500 (MT6993 / Mali-G1-Ultra MC12) and 12 GB RAM devices.<br>
-  Independent release numbering (<code>R1 ~ R9</code>), decoupled from upstream's multi-OS mainline; parallel package <code>dev.idroid.mt6993</code> with isolated ports <code>27062 / 27063</code>, coexisting cleanly with official builds.
+  Independent release numbering (<code>R1 ~ R10</code>), decoupled from upstream's multi-OS mainline; parallel package <code>dev.idroid.mt6993</code> with isolated ports <code>27062 / 27063</code>, coexisting cleanly with official builds.
 </p>
 
 <p align="center">
-  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>Download Latest (MT6993 R9)</strong></a> ·
+  <a href="https://github.com/520Yui940/iDroid/releases/latest"><strong>Download Latest (MT6993 R10)</strong></a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/download/v0.8.2-mt6993/demo-v0.8.2-mt6993.mp4">On-Device Demo Video</a> ·
   <a href="https://github.com/520Yui940/iDroid/releases/tag/v0.6-mt6993-wp8">Classic Archive (WP-8)</a> ·
   <a href="https://github.com/tiann/iDroid">Upstream Project</a>
@@ -34,7 +34,8 @@
 
 | Release | Highlights | Link |
 | :--- | :--- | :--- |
-| **`MT6993 R9` (Recommended / Latest)** | Backports upstream `#5020` **ARM Mali command pool memory release** (releases pool memory after every 64 dynamic renderings to prevent VMA/mapping bloat, progressive slowdown, and 65,530 `max_map_count` crashes during long scrolling) | [Download](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r9) |
+| **`MT6993 R10` (Recommended / Latest)** | Removes 300 ms Home double-press delay (`#5143`) + iOS cold-launch speedup suite: immutable system path cache + 64-stripe lock-free `ulock` fast paths (`#5179`) + Darwin `madvise`/`fcntl` readahead (`#5198`) | [Download](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r10) |
+| `MT6993 R9` | Backports upstream `#5020` **ARM Mali command pool memory release** (releases pool memory after every 64 dynamic renderings to prevent VMA/mapping bloat, progressive slowdown, and 65,530 `max_map_count` crashes during long scrolling) | [View](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r9) |
 | `MT6993 R8` | Caps idle plain GPU socket pool to 1 per process (`#2668`) + reports stalled presents to ADPF and reduces `gpu-service` lock contention (`#2227`) for sustained 90 FPS with zero drops | [View](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r8) |
 | `MT6993 R7` | Added pre-launch **Custom iPhone Model** selector (Settings > About): iPhone 15 Pro Max / 16 Pro / 16 Pro Max / 17 Pro / 17 Pro Max / **18 Pro Max** (defaults to iPhone 14 with zero side effects) | [View](https://github.com/520Yui940/iDroid/releases/tag/mt6993-r7) |
 | `MT6993 R6` | MediaTek PowerHAL 31-thread ADPF cap & real refresh-target session creation + full custom photo wallpaper pipeline fix (no crash, no magenta home screen, auto-prune zero ATX snapshots) | [View](https://github.com/520Yui940/iDroid/releases/tag/v0.8.6-mt6993) |
@@ -54,7 +55,7 @@
 
 ## Key Optimizations & Features
 
-This branch stays on a lean, tuned single-OS iOS base and surgically backports high-value upstream fixes (`#1587`, `#1735`, `#1815`, `#2806`, `#3003`, `#3227`, `#3501`, `#3854`, `#4069`) without multi-OS bloat:
+This branch stays on a lean, tuned single-OS iOS base and surgically backports high-value upstream fixes (`#1587`, `#1735`, `#1815`, `#2227`, `#2668`, `#2806`, `#3003`, `#3227`, `#3501`, `#3854`, `#4069`, `#5020`, `#5143`, `#5179`, `#5198`) without multi-OS bloat:
 
 ### GPU & Translation Patches (100% Open-Source, No Driver Blobs)
 - **`metal2vulkan`** (`gpu/patches/metal2vulkan/0049..0056`):
@@ -76,6 +77,7 @@ This branch stays on a lean, tuned single-OS iOS base and surgically backports h
 - **Ultra-Lite mode**: disables 7 idle background daemons (`geod`, `mobilerepaird`, `replayd`, `safetyalertsd`, `sleepd`, `momentsd`, `tipsd`);
 - Backports `#3501` **Native iOS Dynamic Island** (default **Off** for best performance; 3-way toggle: Off / Live Activities / Always);
 - Adds **Custom iPhone Model** selector (Settings > About): switch between `iPhone 15 Pro Max` / `16 Pro` / `16 Pro Max` / `17 Pro` / `17 Pro Max` / `18 Pro Max` (updates `sysctl` + IOKit properties and auto-refreshes `MobileGestalt` cache);
+- **Kernel Cold-Launch & Responsiveness Suite** (`#5143` / `#5179` / `#5198`): enables `SBDisableHomeButtonDoublePress` to remove the 300 ms Home button delay; enables iOS immutable system path caching (`g_sys_cache`) + 64-stripe `ulock` fast paths; honors Darwin `madvise` and `fcntl(F_RDADVISE/F_SPECULATIVE_READ/F_RDAHEAD)` readahead hints;
 - Backports `#2806` + `#1815` **Full Photo Wallpaper Pipeline Fix** (PNG/JPEG fallback without HEVC encoder; standard 8-bit gamut for `_FBSSnapshot` so P3 2-plane `b3a8` doesn't produce all-zero ASTC snapshots decoded as solid magenta on Mali; automatic boot-time cleanup of previously cached zero `.atx` files);
 - Adds **One-Tap Android → iOS File/Photo Import** (pure Java file picker copying into iOS Files → *On My iPhone*, with one-tap cleanup; **requires keeping the stock iOS Files app**);
 - Backports `#1735` (`./Payload/` IPA prefix handling) and `#3227` (ZIP central-directory reader for TrollDecrypt IPAs);

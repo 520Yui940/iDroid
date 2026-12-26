@@ -4,7 +4,9 @@
 // resolved here, component by component, so that absolute link targets stay inside the
 // root (the firmware has many: /var -> private/var, /System/Cryptexes/OS -> ...).
 #pragma once
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 
 struct stat;
@@ -21,6 +23,9 @@ inline bool has_nofollow_prefix(const char* guest) {
 void set_root(const char* host_root);
 const char* root();
 size_t root_len();
+// Shared generation counter for immutable system prefix cache invalidation (#5179).
+void init_sys_cache_gen(std::atomic<uint32_t>* gen);
+void maybe_invalidate_sys_cache_host(const char* host_path);
 // The host directory of this boot's shared memory files (POSIX shared memory and
 // semaphores, IOSurfaces, memory entries): .ikernel-shm beside the root, where the guest
 // cannot list or clean it. A boot empties it. set_shm_parent puts it in another directory
